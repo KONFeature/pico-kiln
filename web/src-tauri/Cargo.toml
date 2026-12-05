@@ -33,12 +33,29 @@ tauri-plugin-background-service = { path = "vendor/tauri-plugin-background-servi
 async-trait = "0.1.92"
 tokio = { version = "1.54.1", features = ["time", "sync", "macros", "rt"] }
 tokio-util = "0.7.20"
-reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
+# Plain HTTP only: the Pico firmware serves HTTP on the LAN, so no TLS stack
+# (rustls + aws-lc + platform verifier) is linked: -1.2 MB. An https:// kiln URL
+# is rejected up front with a clear message (monitor::unsupported_url_reason);
+# the webview's own fetches (foreground UI) are unaffected.
+reqwest = { version = "0.13.5", default-features = false, features = ["json"] }
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 
-# reqwest 0.13's `rustls` verifies via rustls-platform-verifier, which on Android
-# needs JNI init + its Kotlin AAR or it panics on the first HTTPS handshake. The
-# monitor pins the bundled Mozilla roots there instead (what 0.12 did), see
-# monitor::Monitor::new.
-[target.'cfg(target_os = "android")'.dependencies]
-webpki-root-certs = "1.0.12"
+[dev-dependencies]
+# `start_paused` virtual time for the foreground-service idle-grace test.
+tokio = { version = "1.54.1", features = ["test-util", "macros", "rt"] }
+
+# Size-oriented release profile (the monitor is I/O bound; CPU speed is
+# irrelevant). Measured on macOS arm64: 17.7 MB -> 5.8 MB (opt-level "s" + LTO
+# + cgu 1 + strip), -1.7 MB more from panic = "abort".
+# panic = "abort" is a deliberate choice: a panic anywhere (supervisor task, a
+# command, the plugin) kills the process instead of leaving a half-dead monitor
+# that silently stopped polling, and on Android START_STICKY relaunches the
+# service, which re-reads the persisted URL and resumes polling. Nothing may
+# rely on catching a panic or on recovering a poisoned mutex (monitor::Inner
+# unwraps its locks on purpose). Debug/test profiles still unwind.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

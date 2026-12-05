@@ -25,3 +25,9 @@ patches are re-applied on every upgrade (search for `PICO-KILN PATCH`):
    call-related unit tests (e.g. `MergedManifestForegroundServiceTest`) are not
    expected to pass against this manifest. Re-check the merged manifest
    (`gen/android/app/build/intermediates/merged_manifests`) on every upgrade.
+6. `Cargo.toml`: tokio features trimmed from upstream's `full` to
+   `["rt", "sync", "time", "macros"]` (`PICO-KILN PATCH` marker in the manifest).
+   The workspace still gets `net`/`fs`/`rt-multi-thread` from tauri/reqwest, so
+   behaviour is unchanged; only this crate's own feature request shrinks
+   (-16 KiB measured). On upgrade, re-check that the plugin builds with just
+   these features (the optional `desktop-service` feature adds `tokio/net` itself).
