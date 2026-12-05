@@ -31,3 +31,10 @@ Serve `web/dist` with the exact CSP Tauri computes (read back from
 every route in WebKit and Chromium with `securitypolicyviolation` capture, opening
 every dialog/select, with a mock Pico on another `http://` origin (GET + POST).
 Re-run it after changing the CSP or adding a UI library that injects styles/scripts.
+
+The harness is in `tools/csp-check/` (`run.mjs <chromium|webkit> <dist> <csp-file>` for
+every route + a control POST + negative controls, `tauri-mock.mjs` for the stale /
+https / resume UI flow against a mocked `__TAURI_INTERNALS__`). `csp-header.txt` is the
+header Tauri computed for the current `tauri.conf.json`; regenerate it after changing
+the CSP (print `app.asset_resolver().get("index.html".into()).unwrap().csp_header` from a
+`tauri::test` app built with `--features tauri/custom-protocol`).
