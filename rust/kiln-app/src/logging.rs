@@ -55,7 +55,7 @@ pub(crate) static FLASH_LOG_CHANNEL: Channel<ThreadModeRawMutex, LogLine, FLASH_
 /// handler). Both accessors are Core 0 tasks on the same executor, so a
 /// `ThreadModeRawMutex` is sound — and it MATTERS here: a `CriticalSectionRawMutex` would
 /// hold the cross-core critical section for the full `RING_CAP` byte-by-byte
-/// `snapshot` copy, stalling Core 1's per-tick wall-clock CS on every `/api/logs`
+/// window copy, stalling Core 1's per-tick wall-clock CS on every `/api/logs`
 /// poll. `RefCell` interior mutability is sound for the same reason (single
 /// executor, lock never held across an `.await`).
 pub(crate) static LOG_RING: BlockingMutex<ThreadModeRawMutex, RefCell<kiln_log::Ring<RING_CAP>>> =
@@ -642,11 +642,16 @@ use picoserve::response::IntoResponse;
 ///    `.bss`: measured +8 KB. An owned `Content` body, by contrast, WOULD duplicate
 ///    the copy across picoserve's nested router response future — that is what blows
 ///    the RAM budget, and chunking avoids it.)
-/// 2. The ring is taken in ONE snapshot inside `write_chunks`, so there is no
+/// 2. The body is copied in ONE pass inside `write_chunks`, so there is no
 ///    `Content-Length`-vs-body mismatch (a `Content` impl would have to measure
 ///    and write in two separate snapshots, and a line arriving between them would
 ///    desync the length from the body and corrupt the keep-alive connection).
-struct RingSnapshot;
+///
+/// The window `[from, to)` (ring sequence numbers) is planned in the handler, under
+/// one short lock, because the `X-Log-Seq` header carries `to` and headers go out
+/// before the body. The body then copies exactly that window, so a line that lands
+/// in between is neither sent early nor skipped: it is the next poll's.
+struct RingSnapshot(kiln_log::ring::Window);
 
 impl Chunks for RingSnapshot {
     fn content_type(&self) -> &'static str {
@@ -658,30 +663,63 @@ impl Chunks for RingSnapshot {
         mut chunk_writer: ChunkWriter<W>,
     ) -> Result<ChunksWritten, W::Error> {
         let mut buf = [0u8; RING_CAP];
-        let n = LOG_RING.lock(|r| r.borrow().snapshot(&mut buf));
-        // `write_chunk` is a no-op for an empty slice, so an empty ring just
-        // produces the terminating chunk from `finalize`.
+        let n = LOG_RING.lock(|r| r.borrow().copy_window(&self.0, &mut buf));
+        // `write_chunk` is a no-op for an empty slice, so an empty ring (or a poll
+        // with nothing new) just produces the terminating chunk from `finalize`.
+        // `buf` stays RING_CAP: a full snapshot after a reset can be that big.
         chunk_writer.write_chunk(&buf[..n]).await?;
         chunk_writer.finalize().await
     }
 }
 
-/// `GET /api/logs` — plain-text snapshot of the RAM ring (the "what's on screen
-/// now" view). The ring keeps records line-aligned and valid UTF-8. A client tails
-/// the log by polling this on an interval.
+/// The optional `?since=<seq>` of `GET /api/logs`, read straight from the query
+/// string (no serde: picoserve's `Query` would pull a deserializer into every
+/// handler future). Anything that is not a plain unsigned number is treated as
+/// absent, i.e. a full snapshot.
+pub struct SinceQuery(Option<u64>);
+
+impl<'r, S> picoserve::extract::FromRequestParts<'r, S> for SinceQuery {
+    type Rejection = core::convert::Infallible;
+    async fn from_request_parts(
+        _state: &'r S,
+        parts: &picoserve::request::RequestParts<'r>,
+    ) -> Result<Self, Self::Rejection> {
+        Ok(SinceQuery(
+            parts
+                .query()
+                .and_then(|q| crate::api::query_u64(q.0, "since")),
+        ))
+    }
+}
+
+/// `GET /api/logs[?since=N]` — plain-text view of the RAM ring (the "what's on
+/// screen now" view). The ring keeps records line-aligned and valid UTF-8. A
+/// client tails the log by polling this on an interval.
+///
+/// Without `since` it is the whole ring, as before. With `since=N` (a value from a
+/// previous `X-Log-Seq`) only the whole lines written after N are sent. Every reply
+/// carries `X-Log-Seq` (the sequence to ask from next time) and, when N could not
+/// be honoured (older than the ring's oldest byte, or beyond what was ever written
+/// because the device rebooted), `X-Log-Reset: 1` with the full snapshot so the
+/// client replaces its text instead of appending.
 ///
 /// CORS: unlike the `ApiResponse` endpoints (which add CORS via `respond`), this
 /// chunked response must attach the headers itself, or a cross-origin browser
 /// (the dev UI on `localhost:3000` hitting the device IP) blocks the GET for a
 /// missing `Access-Control-Allow-Origin`. Mirrors `server::web::CORS` (kept local
-/// because that const is private to `mod web`).
-pub async fn logs_snapshot() -> impl IntoResponse {
-    const CORS: [(&str, &str); 3] = [
+/// because that const is private to `mod web`). A cross-origin page can only read
+/// the two custom headers if they are listed in `Access-Control-Expose-Headers`.
+pub async fn logs_snapshot(since: SinceQuery) -> impl IntoResponse {
+    const CORS: [(&str, &str); 4] = [
         ("Access-Control-Allow-Origin", "*"),
         ("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS"),
         ("Access-Control-Allow-Headers", "Content-Type"),
+        ("Access-Control-Expose-Headers", "X-Log-Seq, X-Log-Reset"),
     ];
-    ChunkedResponse::new(RingSnapshot)
+    let window = LOG_RING.lock(|r| r.borrow().window_since(since.0));
+    ChunkedResponse::new(RingSnapshot(window))
         .into_response()
         .with_headers(CORS)
+        .with_header("X-Log-Seq", window.to)
+        .with_headers(window.reset.then_some(("X-Log-Reset", "1")))
 }
