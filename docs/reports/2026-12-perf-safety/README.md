@@ -1,8 +1,59 @@
 # Performance, footprint and safety report — Rust side (2026-12)
 
 Branch `chore/deps-perf-2026-12`. The web/CI side was applied directly on this branch (see
-[Applied on the branch](#applied-on-the-branch-non-rust)). **Nothing in this report is applied**: every
-Rust change (firmware and Tauri shell) is a finding with a patch you can take or leave.
+[Applied on the branch](#applied-on-the-branch-non-rust)). The Rust findings started out report-only;
+the owner then picked which ones to fix, see [Status](#status-fixes-landed-2026-12-05). The rest of
+the report is the original analysis, kept as written.
+
+## Status: fixes landed 2026-12-05
+
+Fixed on the branch: SA-2, SA-8 (same fix as CL-2), SA-9, CL-1, CL-5, FP-1..3, FP-5 (everything
+but the device measurement), AM-4, AM-5, TS-1..6. Not taken: SA-1 (auth: home LAN only), SA-3..7,
+AM-1..3, AM-6, CL-6.
+
+| ID | Commit(s) | What changed | Measured (host / static; no device) |
+|---|---|---|---|
+| SA-2 | `3a88215` | NaN/inf: `clamp` gives no heat, over-temp trips on NaN, non-finite input is a sensor fault | 5 `sa_nan` tests fail before, pass after; goldens unchanged |
+| CL-1 | `3981466` | Relay off on the COMPLETE tick | Relay-on after COMPLETE 18.9 s → 0 s (sim) |
+| SA-8 | `ee82fe3` | Commands applied at every 100 ms sub-tick | Stop latency ≤1 s (≤3 s queued) → next sub-tick |
+| SA-9 | `baa4672` | kiln-control cuts the relay after 10 s of blind control at ≥90 % output (Running, recovery hold, Tuning); latched until a fresh reading; ERROR timing unchanged | Element on while blind 39 s → ≤10 s |
+| CL-5 | `57f6ced`, `42bd338` | Replay tolerances tightened to 5–10x the measured f32 drift; AGENTS.md / ARCHITECTURE.md / TESTING.md describe the real f32 policy | PID output tolerance 0.5 → 2e-2 (a 0.5 % duty bug now fails) |
+| FP-1..3 | `f219cbe` | Default `release-log-cap` feature, cyw43 `firmware-logs` opt-in, DHCP pool follows `USE_USB_NCM`; `compile.sh --verbose-logs` brings debug logs back | text −35.5 KiB, bss −5.7 KiB |
+| AM-4 | `3c7c603`, `697ac82` (web) | `GET /api/files/{dir}?offset=N` pages (32 per page, 8-entry scan batches); 2 KiB arena gone; client follows `next_offset`, old firmware unchanged | Listing complete at any size; `write_to` frame 27.6 → 15.8 KB |
+| AM-5 | `f0c027b`, `ba44bae`, `7f35ac3`, `9a1923a`, `697ac82` (web) | `?since=N` returns only new lines, `X-Log-Seq` / `X-Log-Reset` (exposed to CORS); body streamed in 1 KiB pieces; random per-boot sequence start so a stale client resets | ~8.1 KB → ~0.4 KB per 3 s poll (estimate) |
+| FP-5 | `e4dc6c2`, `f3914b0`, `fdf9b4b` | Stale "84 KB per worker" numbers replaced by dated static ones; probe script drives every safe endpoint and prints the high-water line | `web_task::POOL` 21,016 B; static web-poll chain ≥119 KB; **device peak still to measure** |
+| TS-1, TS-2, TS-5 | `46bafb2` | Size profile (opt "s", fat LTO, abort, strip), reqwest without TLS (`https://` kiln URLs get a clear message; the UI falls back to a direct fetch), trimmed vendored tokio features | Shipping binary (`tauri build --no-bundle`) 17,622,528 → 4,399,616 B (−75 %) |
+| TS-3 | `a77ca33`, `283f117` | Offline backoff to 60 s, 3 s connect timeout; UI nudges no longer defeat the backoff | Offline polls 720/h → 62/h (simulated) |
+| TS-4 | `5553d6e`, `f870c00` | 5 webview permissions instead of 130; real CSP with `dangerousDisableAssetCspModification: ["style-src"]` (Radix injects `<style>` at runtime); harness in `web/src-tauri/tools/csp-check` | 0 violations in WebKit and Chromium over every route/dialog |
+| TS-6 | `a77ca33`, `283f117` | Stale/unreachable state in the UI and the notification; event-driven service (0 wakeups/h while firing, was 240); append-only history with compaction + `limit`; `kiln://monitoring` only on change | History writes ~10.4 MB/h → ~22 KB/h (simulated) |
+
+Firmware overall (release, nightly-2026-12-04, same checkout path): text 713,508 → ~682,200 B
+(−4.4 %), bss 145,744 → 139,904 B. Host tests pass on both nightlies; web 102 tests, Biome, tsc and build
+pass; Tauri lib tests, clippy and `cargo +stable check` pass.
+
+One TS-6 item stays: in Tauri, `useKilnStatus` still re-reads the native snapshot at its refetch
+interval. That is a local IPC call (no network, no Pico load), and the same query is the direct-fetch
+fallback when the native monitor is not running, so turning it off would need the hook to know the
+monitor's state. Not worth the coupling.
+
+**Merging `fix/firmware-safety-audit`:** one conflict, in `kiln-control/src/controller.rs`. Apply the
+blind-heating cap first and give `heat_watch` the capped output: in `iterate`, rename the PID result to
+`pid_output` and write `let mut ssr_output = self.limit_blind_output(now_ms, pid_output);` before the
+`heat_watch` block; in `tuning_iterate`, keep both sides with the cap line first. Checked: all host
+tests, the firmware build (text 705,336 / bss 140,136 B) and the web suite (107 tests) pass on the
+resolved merge.
+
+**Device checks before a real firing** (beyond the dependency-bump checks listed further down):
+1. `scripts/compile.sh --debug`, flash, then `rust/scripts/stack_probe.sh <ip>` while IDLE; record
+   the `highwater` line in `PICOSERVE_RAM.md` (FP-5).
+2. Short profile to COMPLETE: relay drops on the COMPLETE tick (CL-1). Stop mid-firing: relay drops
+   within a sub-tick (SA-8).
+3. At 100 % output, pull the thermocouple: relay drops at ~10 s, state stays RUNNING, ERROR at 20 s
+   (≥100 °C) or 40 s (cold); reconnect early and heating resumes within one SSR cycle (SA-9).
+4. More than 32 files in `logs/`: the file manager lists them all (AM-4). Live Logs tab: requests
+   carry `?since=`, small bodies; reboot the kiln with the tab open and the text is replaced (AM-5).
+5. Tauri desktop + Android: CSP (no violations in the devtools console), foreground service and
+   notifications, "Kiln unreachable" when the kiln is off, ~62 polls/h on battery (TS-1..6).
 
 - Lane reports with full evidence: [`lanes/`](lanes/) — `fw-safety`, `fw-loop`, `fw-footprint`,
   `fw-app-mem`, `tauri-shell`.
