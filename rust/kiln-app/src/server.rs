@@ -63,17 +63,21 @@ pub const WEB_TASK_POOL_SIZE: usize = api::MAX_CONCURRENT_CONNECTIONS;
 
 /// Web workers per *secondary* interface (USB-NCM, fallback SoftAP). Provisioning
 /// and USB file access are single-user, so one connection each is enough — and a
-/// picoserve worker future is ~84 KB, so each extra worker is the dominant RAM
-/// cost (see the RAM notes in [[rust-reliability-sprint]]).
+/// `web_task` pool slot is `.bss` (21,016 B at picoserve 0.21, static measurement
+/// below), so every extra worker costs that much of the Core 0 stack region.
 pub const SECONDARY_WEB_WORKERS: usize = 1;
 
 /// Total `web_task` instances that can be live at once = the macro `pool_size`.
-/// USB-NCM is disabled (`USE_USB_NCM = false`) to maximise the Core 0 stack: every
-/// pool slot is ~84 KB of `.bss` taken from the stack picoserve's deep serve poll
-/// needs (see `MAX_CONCURRENT_CONNECTIONS`). So the pool is just the single STA
-/// worker. If USB-NCM is re-enabled, restore `+ SECONDARY_WEB_WORKERS` — but only
-/// after confirming the larger `.bss` still leaves stack headroom over the ~249 KB
-/// serve-poll peak.
+/// USB-NCM is disabled (`USE_USB_NCM = false`), so the pool is just the single STA
+/// worker; see `MAX_CONCURRENT_CONNECTIONS` for why one.
+///
+/// STATIC MEASUREMENT (host build, 2026-12-05, nightly-2026-12-04, release,
+/// `-Zemit-stack-sizes`; the DEVICE high-water is still pending, see
+/// PICOSERVE_RAM.md): `web_task::POOL` = 21,016 B per slot (`nm -S`); the Core 0
+/// stack region is 384,232 B; the deepest direct-call chain of the web poll is
+/// 119,280 B (a lower bound: vtable calls are not followed). If USB-NCM is
+/// re-enabled, restore `+ SECONDARY_WEB_WORKERS` and re-run
+/// `scripts/stack_probe.sh` on a `--debug` image before shipping.
 pub const WEB_TASK_POOL_TOTAL: usize = WEB_TASK_POOL_SIZE;
 
 /// Core 0 → Core 1 command channel (typed [`Command`], no heap).

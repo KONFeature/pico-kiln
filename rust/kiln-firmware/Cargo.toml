@@ -128,9 +128,15 @@ stack-debug = []
 # sp=0x20056468, below _stack_end=0x20057B98). `-O2` restores stack-slot colouring
 # + inlining that collapses picoserve's nesting, cutting the poll's stack far below
 # the limit. Flash cost (~+150 KiB) is irrelevant against the 2560 KiB region.
-# Re-measure stack headroom if the route table or picoserve version changes
-# (last bumped to picoserve 0.21 on 2026-12-05 — NOT yet re-measured on device:
-# flash a `stack-debug` image and read the high-water log before shipping).
+# Re-measure stack headroom if the route table or picoserve version changes.
+# Last bumped to picoserve 0.21 on 2026-12-05 and NOT yet measured on a device.
+# STATIC numbers (host build 2026-12-05, nightly-2026-12-04, release,
+# -Zemit-stack-sizes; not the device peak): web_task pool slot 21,016 B, Core 0
+# stack region 384,232 B, deepest direct-call chain of the web poll 119,280 B (a
+# lower bound). The last DEVICE numbers (271 KB peak of 331 KB, ~84 KB pool slot)
+# are from picoserve 0.18-0.20 and no longer apply. To get the real peak: build
+# with `scripts/compile.sh --debug`, flash, run `scripts/stack_probe.sh <host>`.
+# See PICOSERVE_RAM.md.
 [profile.release]
 opt-level = 2
 lto = "fat"

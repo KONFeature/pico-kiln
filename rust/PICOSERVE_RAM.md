@@ -3,6 +3,95 @@
 Status: **exploration + ranked plan.** Goal: stop the Core 0 stack overflow on the
 web-server poll, and shrink web RAM so headroom is comfortable, not knife-edge.
 
+> **READ THIS FIRST — which numbers are current.** Everything below the next
+> section was written against picoserve 0.18-0.20 and was measured on a device
+> ("~84 KiB per worker", "~249 KiB" estimated peak, "271 K" high-water). picoserve
+> 0.21 (2026-12-05) changed the serve future and the poll frame, so **those
+> numbers are historical**, kept for the reasoning. The current picture is the
+> next section: static host measurements only. **The device high-water at
+> picoserve 0.21 has not been measured yet**; [How to measure](#how-to-measure-the-real-stack-peak)
+> says how.
+
+## Current numbers — STATIC, host build (not a device peak)
+
+Measured 2026-12-05 on the host: `cargo +nightly-2026-12-04 build --release` of
+`kiln-firmware` (rustc 1.102.0-nightly 5989b83b1, arm-none-eabi-gcc 15.3.rel2),
+with `RUSTFLAGS="-C link-arg=-Tlink.x -C link-arg=--nmagic -Zemit-stack-sizes"`
+(the extra flag does not change codegen: section sizes match the plain build).
+Lane `fw-api` on top of ee82fe3, i.e. with the `/api/files` paging and
+`/api/logs?since=` changes described below. Tooling: `nm -S --size-sort`, and
+`docs/reports/2026-12-perf-safety/bench/fw-footprint/cg.py` (deepest
+direct-call chain: sum of `-Zemit-stack-sizes` frames along `bl`/`b.w` edges in
+the disassembly; **indirect calls — vtables, `blx reg` — are not followed, so it
+is a lower bound**, and ISR/exception frames are not included).
+
+| Quantity | ee82fe3 (before) | with paging + incremental logs | note |
+|---|---|---|---|
+| `.text`+`.rodata` (`size`, "text") | 679,236 B | 682,080 B | +2.8 KB: the pager and the window code |
+| `.bss` | 139,880 B | 139,896 B | +16 B: the ring's `u64` sequence |
+| `web_task::POOL` (one slot, `nm -S`) | 21,016 B | 21,016 B | unchanged by both features |
+| Core 0 stack region (`_stack_start` − `_stack_end`) | 384,248 B | 384,232 B | 375.2 KiB |
+| Static web-poll chain (lower bound) | 131,072 B | 119,280 B | see below |
+| Static control chain (Core 1, `cg.py`) | 6,256 B | 6,256 B | unchanged; `CORE1_STACK` is 16,416 B |
+
+The other big `.bss` symbols are unchanged (`nm -S --size-sort`): `flash_flush_task::POOL`
+16,624 · `CORE1_STACK` 16,416 · `core0_main::POOL` 12,888 · cyw43 `STATE` 12,696 ·
+`dhcp_server_task::POOL` 5,064 · littlefs `STORAGE` 8,212 · `LOG_RING` 8,208 → 8,224
+(the sequence counter) · `CSV_PENDING` 8,200 · `LOG_CHANNEL` and `FLASH_LOG_CHANNEL`
+4,256 each · `control_task::POOL` 4,064.
+
+The web-poll chain now (`cg.py -v`): `Router::handle_request` closure 48,144 +
+`call_method_handler` 34,608 + handler wrapper 15,944 + `ApiResponse::write_to`
+15,752 + `respond` 4,240 + ~600 B of small frames = **119,280 B (116.5 KiB)**.
+What moved, and why it is not a free lunch:
+
+- `ApiResponse::write_to` was 27,584 B and is now 15,752 B because the 2 KiB
+  `/api/files` arena (and the `FileList` it was moved through) left that future.
+  That is what lowered the chain from 131,072 B.
+- The `/api/logs` handler wrapper is a different branch of the same poll. It was
+  27,032 B with the old 8 KiB snapshot buffer. A first version of the incremental
+  reply kept the 8 KiB buffer and the wrapper grew to **45,104 B** (picoserve holds
+  the chunk-writing future more than once in that frame: the frame grew by about
+  two buffers). The shipped version streams the window through a 1 KiB buffer
+  (`LOG_PIECE`) and the wrapper drops under 16,352 B. **Rule: a local buffer in a
+  picoserve body future is multiplied on the stack roughly 2x; keep them at or
+  under the 1 KiB TCP buffer.**
+
+What this does and does not say:
+
+- The chain is a **lower bound** on the poll's stack; the old device peak (271 KiB
+  at picoserve 0.18-0.20) was well above any such static sum, so do **not** read
+  119 KB as "peak 119 KB". Headroom is only known once a device high-water exists.
+- Cheaper facts that do hold: a pool slot is 21,016 B (not ~84 KiB), so re-enabling
+  USB-NCM costs roughly a second slot + NCM net state + DHCP, an estimate of
+  40-45 KB rather than 84 KB+. Whether that is affordable is gated on the device
+  peak, not on these numbers.
+- Debug level: `log` is capped at `info` in release (`release-log-cap`), which
+  also strips picoserve/embassy `debug!` text; the numbers above are for that image.
+
+## How to measure the real stack peak
+
+Needs hardware. Use the `stack-debug` image (the shipped release profile plus boot
+stack painting and a 30 s high-water log; **not** the dev profile, whose frames
+differ):
+
+```sh
+cd rust && scripts/compile.sh --debug         # then flash it as usual (deploy.sh --debug)
+scripts/stack_probe.sh <pico-ip-or-host>      # kiln must be IDLE for the write phase
+```
+
+`scripts/stack_probe.sh` drives every endpoint that is safe to hit (status, config
+GET, every file listing including the paged walk, a file download, `/api/logs`
+full and incremental, a throwaway profile PUT/DELETE **only while IDLE**, and some
+concurrent requests). It never starts a run, tuning or schedule, never changes the
+config, and never stops, shuts down or reboots anything. The high-water task logs
+every 30 s (`stack.rs`, target `stack`: `highwater core0 used=U/T free=F | core1
+...`), so the script waits for one full period after the traffic, then prints the
+`highwater` lines from `/api/logs`. Compare `core0 used` against the region size
+(384 KB at the time of writing) and `core1 used` against 16,384 B. Record the
+result here, with the date and the picoserve version, and then retire the
+historical numbers below.
+
 ## TL;DR — it's a stack-peak problem, not a total-RAM problem
 
 512 KiB RAM is plenty. The fault is **the web-server serve poll's stack frame
@@ -93,8 +182,9 @@ Two corrections to everything above:
    on `kiln-control`, or note which control event correlates with the jump (tuner?
    a deep log/diag format?).
 3. **Find Core 0's TRUE worst case.** 271 K was under observed traffic incl. a
-   `ReadTimeout` — but the heaviest paths likely weren't hit: `/api/logs` (the 8 KiB
-   `RING_CAP` snapshot array), file PUT/GET (`StorageBody`), `files_list` with many
+   `ReadTimeout` — but the heaviest paths likely weren't hit: `/api/logs` (then an
+   8 KiB `RING_CAP` snapshot array; now a 1 KiB piece buffer), file PUT/GET
+   (`StorageBody`), `files_list` with many
    profiles. Exercise every endpoint under `--debug` and re-read high-water before
    declaring Core 0 safe. Only if that eats the margin does lever 3 (render scratch →
    shared static) become worth it — and now we can measure it.
@@ -203,7 +293,8 @@ What this leaves of lever 1: the **command-route collapse** (`/api/cmd/{action}`
 The 8 KiB `CSV_BUF_CAP` / `DIAG_BUF_CAP` (logging.rs:93/482) are **load-bearing**:
 they batch CSV/diag writes so the SSR doesn't have to pause control to flush to
 flash as often. Shrinking them = more frequent flushes = more SSR pauses. **Keep at
-8 KiB.** Not a lever. (The `RING_CAP=8192` log snapshot is a separate per-request
+8 KiB.** Not a lever. (The `RING_CAP=8192` log ring is a `.bss` static; the per-request
+copy buffer is now only `LOG_PIECE` = 1 KiB, see "Current numbers".
 array — leave it; it's request-local, not a steady `.bss` cost.)
 
 ### 3. Collapse duplicated render scratch into ONE shared static (1-connection safe)
@@ -213,7 +304,8 @@ worth it for buffers Step 0 shows are **duplicated** in the frame. Candidates:
 - `String<RENDER_CAP=2048>` × 6 variants in `write_to` (server.rs:1154-1218) —
   comment already says these are "multiplied across the worker". Prime suspect.
 - `[0u8; 2048]` profile read in `load_profile`, held across `.await` (server.rs:825).
-- `Vec<String<64>,32>` (2 KiB) Index, `Vec<u8,2048>` FileList arena.
+- `Vec<String<64>,32>` (2 KiB) Index. (The `Vec<u8,2048>` FileList arena is gone:
+  the listing now streams 8 entries at a time, see `api::FilePager`.)
 
 If `write_to` currently carries several 2 KiB buffers un-overlapped, one shared
 `static RENDER: Mutex<String<2048>>` collapses them → several KiB off the peak.

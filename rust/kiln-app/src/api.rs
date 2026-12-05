@@ -15,20 +15,28 @@ use kiln_core::tuner::TuningMode;
 
 /// Max simultaneous TCP connections (`MAX_CONCURRENT_CONNECTIONS`), and thus the
 /// picoserve worker-pool size — **the single biggest static-RAM lever** on the
-/// device. Each worker future is ~84 KB, dominated by picoserve's own `select`
-/// serve loop (it holds the request-reader, dispatch, and response-writer branches
-/// concurrently); that floor is not reducible from handler code. The response
-/// layer keeps `ApiResponse` tiny (render inputs only, buffered once in `write_to`)
-/// — worth ~12 KB/worker and makes new routes cheap, but it does not move that
-/// floor. ONE worker, deliberately: picoserve's combined-router serve future polls
-/// with a very deep stack frame (the whole nested-`Router` type), measured at
-/// ~249 KB on the response-render path — MORE than the Core 0 stack at 2-3 workers.
-/// Each worker's ~84 KB pool slot is `.bss` stolen straight from that stack, so
-/// every extra worker makes the overflow worse, not the concurrency better. At 1
-/// worker the pool drops to ~84 KB and the stack grows past 300 KB, clearing the
-/// peak. The cost is serialised connections (a browser's parallel requests queue in
-/// the TCP backlog) — fine for a single-user kiln UI. Raising this REQUIRES first
-/// shrinking picoserve's per-poll stack (fewer routes / a smaller router).
+/// device. A worker is one `web_task` pool slot, dominated by picoserve's own
+/// `select` serve loop (it holds the request-reader, dispatch, and response-writer
+/// branches concurrently); that floor is not reducible from handler code. The
+/// response layer keeps `ApiResponse` tiny (render inputs only, buffered once in
+/// `write_to`), which makes new routes cheap but does not move that floor.
+///
+/// ONE worker, deliberately. picoserve's combined-router serve future polls with a
+/// very deep stack frame (the whole nested-`Router` type), and each pool slot is
+/// `.bss` taken straight out of the Core 0 stack region. Numbers, with their age:
+/// - DEVICE, picoserve 0.18-0.20 era (superseded): pool slot ~84 KB, a 3-worker
+///   image overflowed a ~161 KB stack, a 1-worker image peaked at 271 KB of 331 KB.
+/// - STATIC, picoserve 0.21, host build 2026-12-05 (nightly-2026-12-04, release,
+///   `-Zemit-stack-sizes`): pool slot 21,016 B, stack region 384,232 B, deepest
+///   direct-call chain of the web poll 119,280 B (lower bound; vtable calls are not
+///   followed).
+/// - The DEVICE peak at 0.21 has NOT been measured yet; `scripts/stack_probe.sh`
+///   on a `--debug` image produces it (PICOSERVE_RAM.md, "How to measure"). Until
+///   then the static chain is not a safe estimate of the peak.
+///
+/// The cost of one worker is serialised connections (a browser's parallel requests
+/// queue in the TCP backlog) — fine for a single-user kiln UI. Raising this
+/// REQUIRES a device high-water measurement of the exact build first.
 pub const MAX_CONCURRENT_CONNECTIONS: usize = 1;
 /// Max upload size in bytes (`MAX_UPLOAD_SIZE`, 500 KB).
 pub const MAX_UPLOAD_SIZE: u32 = 512_000;

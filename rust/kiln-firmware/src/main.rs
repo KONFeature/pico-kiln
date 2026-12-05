@@ -58,8 +58,9 @@ static READY: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 /// Core 1's dedicated stack and executor (kept off Core 0's executor entirely).
 /// 16 KiB: measured high-water hit 7188 B on the old 8 KiB stack (~492 B from the
 /// MSPLIM guard trip) and jumped +3 KiB mid-run — too thin for the safety-critical
-/// control core. Cost: +8 KiB `.bss`, taken from Core 0's ~60 KiB stack headroom.
-/// See PICOSERVE_RAM.md ("MEASURED — real high-water").
+/// control core. Cost: +8 KiB `.bss`, taken from the Core 0 stack region.
+/// See PICOSERVE_RAM.md ("MEASURED — real high-water", device numbers from the
+/// older picoserve).
 /// USB-NCM wired interface switch (see the note in `core0_main`). Module-level so
 /// `dhcp_server_task`'s `pool_size` can follow it: with USB off only the SoftAP ever
 /// runs a DHCP server, so the second pool slot would be dead `.bss`.
@@ -435,11 +436,17 @@ async fn core0_main(
     let port = config.web_server_port;
 
     // --- USB-NCM: the wired escape hatch — OFF to maximise the Core 0 stack ------
-    // The USB-NCM worker + its net stack are ~84 KB+ of `.bss`, stolen from the
-    // stack picoserve's deep serve poll needs (~249 KB peak). With WiFi now stable,
-    // turn USB off so all reclaimed RAM goes to the stack. Flip back to `true` only
-    // after confirming the larger `.bss` still clears the serve-poll peak (and
-    // restore WEB_TASK_POOL_TOTAL = WEB_TASK_POOL_SIZE + SECONDARY_WEB_WORKERS).
+    // The USB-NCM worker + its net stack are `.bss` stolen from the Core 0 stack
+    // region that picoserve's deep serve poll runs in. Static numbers (host build
+    // 2026-12-05, nightly-2026-12-04, picoserve 0.21; the DEVICE peak is still
+    // pending, see PICOSERVE_RAM.md): one web_task slot 21,016 B, stack region
+    // 384,232 B, static web-poll chain 119,280 B. Those would make a second worker
+    // + NCM net state (~40-45 KB, an estimate) look affordable, but a static chain
+    // is not a measured peak: the old device peak (271 KB, picoserve 0.18-0.20)
+    // was higher than any static estimate. Flip `USE_USB_NCM` back to `true` only
+    // after `scripts/stack_probe.sh` on a `--debug` image of that exact build shows
+    // real headroom (and restore WEB_TASK_POOL_TOTAL = WEB_TASK_POOL_SIZE +
+    // SECONDARY_WEB_WORKERS).
     if USE_USB_NCM {
         // Comes up whenever the cable is enumerated, serving the same router as WiFi,
         // so config + files + logs are reachable over USB regardless of WiFi/Core 1.
