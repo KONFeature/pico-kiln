@@ -8,9 +8,10 @@
 use kiln_core::temp_filter::{TempError, TempFilter};
 use std::path::PathBuf;
 
-// Relaxed from 1e-9: the filter now computes in f32, so values differ from the
-// f64 reference by ~f32 representation error (≤ ~2e-4 °C at kiln temperatures).
-const TOL: f64 = 1e-3;
+// The filter computes in f32. Measured max |Δ| vs the f64 reference is 0 (the
+// fixture's values are exactly representable), so this sits at the 1e-6 floor.
+// Tighten, never loosen: a failure means the arithmetic order drifted.
+const TOL: f64 = 1e-6;
 const CAP: usize = 8; // max median window; the fixture uses 3
 
 enum Expect {

@@ -7,10 +7,10 @@
 use kiln_core::rate_monitor::TempHistory;
 use std::path::PathBuf;
 
-// Relaxed from 1e-6: TempHistory now stores (time, temp) as f32, so rates carry
-// f32 representation error (≲ 0.1 °C/h at kiln rates). The relative time values
-// stay small, so the (Δtemp / Δt) division doesn't amplify it materially.
-const TOL: f64 = 1e-1;
+// TempHistory stores (time, temp) as f32. Measured max |Δ| vs the f64 reference is
+// 1.6e-3 °C/h (rates in this fixture reach ~900 °C/h); 1e-2 is ~6x that.
+// Tighten, never loosen: a failure means the arithmetic order drifted.
+const TOL: f64 = 1e-2;
 const CAP: usize = 60; // must match the generator's capacity
 
 struct Row {

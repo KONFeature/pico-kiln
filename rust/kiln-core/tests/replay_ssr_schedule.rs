@@ -9,10 +9,10 @@
 use kiln_core::ssr_schedule::SsrSchedule;
 use std::path::PathBuf;
 
-// Relaxed from 1e-9: duty is now stored as f32 (the ON/OFF decision still uses
-// f64 on-time math, so it stays bit-exact; only the stored duty % carries f32
-// representation error).
-const TOL: f64 = 1e-4;
+// Duty % is a stored f32 and the ON/OFF decision is exact. Measured max |Δ| vs
+// the f64 reference is 0 on every compared value, so this sits at the 1e-6 floor.
+// Tighten, never loosen: a failure means the arithmetic order drifted.
+const TOL: f64 = 1e-6;
 
 enum Step {
     SetOutput { percent: f64, duty: f64 }, // S: request -> resulting duty_cycle

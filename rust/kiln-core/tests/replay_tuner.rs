@@ -10,9 +10,10 @@
 use kiln_core::tuner::{TuningMode, TuningStage, ZieglerNicholsTuner};
 use std::path::PathBuf;
 
-// SSR % is a stored f32 (exact for the step literals), so this stays tight; it's
-// only widened from 1e-6 to absorb the f32→f64 widen at the comparison.
-const TOL: f64 = 1e-3;
+// SSR % is a stored f32, exact for the step literals: measured max |Δ| is 0, so
+// this sits at the 1e-6 floor. Tighten, never loosen: a failure means the
+// arithmetic order drifted.
+const TOL: f64 = 1e-6;
 
 /// Local re-encoding of the former `TuningStage::as_u8` — golden comparison
 /// scaffolding only; production code never encoded the stage to a byte.

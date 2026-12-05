@@ -9,9 +9,10 @@
 use kiln_core::profile::{Profile, Step, StepKind};
 use std::path::PathBuf;
 
-// Relaxed from 1e-6: profile math is now f32; durations (up to ~1e5 s) carry
-// f32 representation error (≲ 0.05 s), irrelevant to a kiln on a 1 Hz loop.
-const TOL: f64 = 1e-1;
+// Measured max |Δ| vs the f64 reference: duration 0 (exact for these f32 sums),
+// progress 1e-8. 1e-6 is the floor (never tighter than f32 noise on a platform
+// change). Tighten, never loosen: a failure means the arithmetic order drifted.
+const TOL: f64 = 1e-6;
 
 fn fixture_path() -> PathBuf {
     [

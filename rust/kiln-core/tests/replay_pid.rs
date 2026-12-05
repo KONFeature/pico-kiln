@@ -13,16 +13,15 @@
 use kiln_core::Pid;
 use std::path::PathBuf;
 
-/// Absolute tolerance for the wide-dynamic-range fields. `output` is clamped
-/// 0–100, but `p_term`/`d_term` reach ~1e4–1e5 in the step-down phase, where the
-/// f32 representation error is larger; 0.5 covers that while still catching any
-/// real divergence.
-const TOL: f64 = 0.5;
-/// Tighter tolerance for `i_term`. Unlike p/d, the integral term is bounded
-/// (`ki * integral`, with `integral` clamped to `out_max/ki` → `i_term` ≤ 100, and
-/// ≤ ~12.6 in this fixture), so its f32 error is tiny (<1e-3). Hold it to 1e-2 so a
-/// real `ki` / integral-accumulation bug can't hide behind the looser 0.5.
-const I_TERM_TOL: f64 = 1e-2;
+// Per-quantity absolute tolerances, each ~5-10x the max |Δ| measured against the
+// Python (f64) reference on this fixture: output 2.8e-3, p_term 3.7e-4,
+// i_term 1.7e-6, d_term 3.3e-3 (see AGENTS.md "Equivalence testing"). The old
+// blanket 0.5 let a ±0.5 % duty bug through. Tighten, never loosen: a failure
+// means the arithmetic order drifted.
+const OUTPUT_TOL: f64 = 2e-2;
+const P_TERM_TOL: f64 = 2e-3;
+const I_TERM_TOL: f64 = 1e-5;
+const D_TERM_TOL: f64 = 2e-2;
 
 struct Row {
     idx: usize,
@@ -105,10 +104,10 @@ fn replay_matches_reference_pid() {
         let out = pid.update(r.setpoint as f32, r.measured as f32, now_ms);
         let s = pid.stats();
 
-        assert_close(out as f64, r.output, TOL, r.idx, "output");
-        assert_close(s.p_term as f64, r.p_term, TOL, r.idx, "p_term");
+        assert_close(out as f64, r.output, OUTPUT_TOL, r.idx, "output");
+        assert_close(s.p_term as f64, r.p_term, P_TERM_TOL, r.idx, "p_term");
         assert_close(s.i_term as f64, r.i_term, I_TERM_TOL, r.idx, "i_term");
-        assert_close(s.d_term as f64, r.d_term, TOL, r.idx, "d_term");
+        assert_close(s.d_term as f64, r.d_term, D_TERM_TOL, r.idx, "d_term");
         assert_eq!(
             s.integral_frozen, r.integral_frozen,
             "row {} integral_frozen: rust={} ref={}",

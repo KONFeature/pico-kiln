@@ -13,11 +13,13 @@ use kiln_core::profile::{Profile, Step, StepKind};
 use kiln_core::state::{ControllerConfig, KilnController, KilnState};
 use std::path::PathBuf;
 
-// Relaxed from 1e-6: the state machine now computes temps and elapsed-relative
-// time in f32 (config/KilnError stay f64). Targets and rates carry f32
-// representation error plus a little elapsed-accumulation drift (≲ 0.1 over a
-// long run); the discrete outputs (state, step index, recovery) stay exact.
-const TOL: f64 = 1e-1;
+// The state machine computes temps and elapsed-relative time in f32. Measured max
+// |Δ| vs the f64 reference: target 1.4e-5 °C (values to 300), rate 9.8e-4 °C/h
+// (values to 1.4e4, where one f32 ulp is already 1e-3). Each tolerance is ~7-10x
+// that. The discrete outputs (state, step index, recovery) stay exact.
+// Tighten, never loosen: a failure means the arithmetic order drifted.
+const TARGET_TOL: f64 = 1e-4;
+const RATE_TOL: f64 = 1e-2;
 
 /// Local re-encoding of the former `KilnState::as_u8` — kept only as golden
 /// comparison scaffolding; production code never encoded the state to a byte.
@@ -136,10 +138,10 @@ fn parse_op(rest: &str) -> Op {
     }
 }
 
-fn close(a: f64, b: f64, idx: usize, field: &str, name: &str) {
+fn close(a: f64, b: f64, tol: f64, idx: usize, field: &str, name: &str) {
     let d = (a - b).abs();
     assert!(
-        d <= TOL,
+        d <= tol,
         "{name} row {idx} {field}: rust={a} ref={b} (|Δ|={d:e})"
     );
 }
@@ -225,7 +227,7 @@ fn run_fixture(name: &str) -> usize {
             "{name} row {idx} state: rust={} ref={exp_state}",
             state_u8(c.state)
         );
-        close(out as f64, exp_target, idx, "target", name);
+        close(out as f64, exp_target, TARGET_TOL, idx, "target", name);
         assert_eq!(
             c.current_step_index(),
             exp_step,
@@ -236,7 +238,7 @@ fn run_fixture(name: &str) -> usize {
             exp_recovering,
             "{name} row {idx} recovering"
         );
-        close(c.measured_rate() as f64, exp_rate, idx, "rate", name);
+        close(c.measured_rate() as f64, exp_rate, RATE_TOL, idx, "rate", name);
     }
 
     data.len()
