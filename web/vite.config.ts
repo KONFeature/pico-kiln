@@ -13,6 +13,7 @@ const config = defineConfig({
     devtools(),
     tanstackRouter({
       routeFileIgnorePattern: '.*/components/.*',
+      autoCodeSplitting: true,
     }),
     tailwindcss(),
     viteReact(),
