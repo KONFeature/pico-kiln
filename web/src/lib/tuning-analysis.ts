@@ -488,8 +488,8 @@ export function fitThermalModel(
 
 function guards(m: ThermalModel): { L: number; T: number; K: number } {
 	return {
-		L: m.deadTimeS < 1 ? 1 : m.deadTimeS,
-		T: m.timeConstantS < 1 ? 1 : m.timeConstantS,
+		L: Math.max(m.deadTimeS, 1),
+		T: Math.max(m.timeConstantS, 1),
 		K: m.steadyStateGain > 0 ? m.steadyStateGain : 1.0,
 	};
 }

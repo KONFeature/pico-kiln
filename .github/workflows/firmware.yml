@@ -73,7 +73,7 @@ jobs:
         # ponytail: prebuilt binary from raspberrypi/pico-sdk-tools; if the
         # glibc/libusb link ever breaks, build from source (pico-sdk + cmake).
         run: |
-          url="https://github.com/raspberrypi/pico-sdk-tools/releases/download/v2.2.0-3/picotool-2.2.0-a4-x86_64-lin.tar.gz"
+          url="https://github.com/raspberrypi/pico-sdk-tools/releases/download/v2.3.1-0/picotool-2.3.1-x86_64-lin.tar.gz"
           curl -fsSL "$url" -o picotool.tgz
           mkdir picotool-dist
           tar xzf picotool.tgz -C picotool-dist

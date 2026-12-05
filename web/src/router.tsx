@@ -16,6 +16,7 @@ export const getRouter = () => {
 		routeTree,
 		context: { ...rqContext },
 		defaultPreload: "intent",
+		// biome-ignore lint/correctness/noComponentHookFactories: built once per router instance (closes over rqContext), so its identity is stable across renders
 		Wrap: (props: { children: React.ReactNode }) => {
 			return (
 				<ThemeProvider>

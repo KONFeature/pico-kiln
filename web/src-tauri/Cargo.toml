@@ -15,15 +15,15 @@ name = "app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2.7.2", features = [] }
+tauri-build = { version = "2.8.0", features = [] }
 
 [dependencies]
 serde_json = "1.0.154"
 serde = { version = "1.0.229", features = ["derive"] }
-log = "0.4.34"
-tauri = { version = "2.12.3", features = [] }
-tauri-plugin-log = "2.10.1"
-tauri-plugin-notification = "2.6.0"
+log = "0.4.35"
+tauri = { version = "2.13.0", features = [] }
+tauri-plugin-log = "2.10.2"
+tauri-plugin-notification = "2.8.1"
 # Vendored from crates.io 1.0.1 with one addition: an `updateNotification`
 # command so the app can refresh the foreground-service notification content
 # in place (the service re-posts its own notification, reliable while
@@ -31,7 +31,7 @@ tauri-plugin-notification = "2.6.0"
 # and tauri_plugin_background_service::update_notification.
 tauri-plugin-background-service = { path = "vendor/tauri-plugin-background-service" }
 async-trait = "0.1.92"
-tokio = { version = "1.53.2", features = ["time", "sync", "macros", "rt"] }
+tokio = { version = "1.54.1", features = ["time", "sync", "macros", "rt"] }
 tokio-util = "0.7.20"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
@@ -41,4 +41,4 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock", "s
 # monitor pins the bundled Mozilla roots there instead (what 0.12 did), see
 # monitor::Monitor::new.
 [target.'cfg(target_os = "android")'.dependencies]
-webpki-root-certs = "1.0.9"
+webpki-root-certs = "1.0.12"
