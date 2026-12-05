@@ -272,6 +272,195 @@ pub fn json_get_f64(body: &str, key: &str) -> Option<f64> {
     json_get_number(body, key)?.parse().ok()
 }
 
+/// The unsigned value of `key` in a raw query string (`a=1&since=42`), or `None`
+/// when the key is absent or its value is not a plain number. Used for the
+/// `?offset=` / `?since=` parameters; digits need no percent-decoding.
+pub fn query_u64(query: &str, key: &str) -> Option<u64> {
+    query.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        if k == key {
+            v.parse::<u64>().ok()
+        } else {
+            None
+        }
+    })
+}
+
+// === Paged directory listing (`GET /api/files/{dir}[?offset=N]`) ===========
+//
+// The listing used to be rendered into a 2 KiB arena, which held only ~19-25 log
+// entries and dropped the rest with no indicator. It is now streamed: a page is
+// the entries at directory positions `[offset, offset + FILE_PAGE)` in the
+// filesystem's own iteration order (littlefs keeps a directory sorted by name, so
+// the order is stable between pages while nothing is created or deleted), read
+// `FILE_BATCH` at a time with one scan per batch so only a batch is ever held in
+// RAM. The response says where the next page starts, or that the listing is
+// complete.
+
+/// Longest file name a listing entry can carry; a longer one (impossible for
+/// names the firmware wrote) is left out of the listing but still occupies its
+/// position, so offsets stay consistent.
+pub const FILE_NAME_CAP: usize = 64;
+/// Directory positions covered by one page. The first page of a directory with
+/// fewer entries than this is complete and identical to the old response (which
+/// topped out at 19-25 entries), so clients that ignore paging lose nothing.
+pub const FILE_PAGE: usize = 32;
+/// Entries held in RAM at once while a page streams out.
+pub const FILE_BATCH: usize = 8;
+
+/// One directory entry, copied out of the filesystem iterator.
+#[derive(Clone, Copy)]
+pub struct FileEntry {
+    name: [u8; FILE_NAME_CAP],
+    name_len: u8,
+    pub size: u64,
+    pub modified: u64,
+}
+
+impl FileEntry {
+    const EMPTY: Self = Self {
+        name: [0; FILE_NAME_CAP],
+        name_len: 0,
+        size: 0,
+        modified: 0,
+    };
+
+    pub fn name(&self) -> &str {
+        core::str::from_utf8(&self.name[..self.name_len as usize]).unwrap_or("")
+    }
+}
+
+/// The entries of one batch.
+pub struct FileBatch {
+    entries: [FileEntry; FILE_BATCH],
+    len: usize,
+}
+
+impl FileBatch {
+    pub const fn new() -> Self {
+        Self {
+            entries: [FileEntry::EMPTY; FILE_BATCH],
+            len: 0,
+        }
+    }
+
+    pub fn entries(&self) -> &[FileEntry] {
+        &self.entries[..self.len]
+    }
+}
+
+impl Default for FileBatch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Walks one page of a directory listing batch by batch.
+///
+/// ```text
+/// let mut pager = FilePager::new(offset);
+/// loop {
+///     pager.fill(|f| storage.for_each(dir, f), &mut batch);
+///     /* emit batch.entries() */
+///     if let Some(next_offset) = pager.finished() { break next_offset }
+/// }
+/// ```
+pub struct FilePager {
+    offset: usize,
+    /// Directory position of the next batch.
+    pos: usize,
+    /// `Some(next_offset)` once the page is done (`None` inside = listing complete).
+    end: Option<Option<usize>>,
+}
+
+impl FilePager {
+    pub fn new(offset: usize) -> Self {
+        Self {
+            offset,
+            pos: offset,
+            end: None,
+        }
+    }
+
+    pub fn offset(&self) -> usize {
+        self.offset
+    }
+
+    /// Scan the directory once and keep the next batch of this page in `batch`.
+    /// The scan always visits every entry (the storage iterator cannot stop
+    /// early), which is also how the directory's size becomes known: the page is
+    /// complete when its end reaches that size, otherwise the listing continues at
+    /// the page's end.
+    pub fn fill(
+        &mut self,
+        for_each: impl FnOnce(&mut dyn FnMut(&str, u64, u64)),
+        batch: &mut FileBatch,
+    ) {
+        let page_end = self.offset.saturating_add(FILE_PAGE);
+        let lo = self.pos;
+        let hi = lo.saturating_add(FILE_BATCH).min(page_end);
+        batch.len = 0;
+        let mut seen = 0usize;
+        for_each(&mut |name, size, modified| {
+            let i = seen;
+            seen += 1;
+            if i < lo || i >= hi || name.len() > FILE_NAME_CAP {
+                return;
+            }
+            let slot = &mut batch.entries[batch.len];
+            slot.name[..name.len()].copy_from_slice(name.as_bytes());
+            slot.name_len = name.len() as u8;
+            slot.size = size;
+            slot.modified = modified;
+            batch.len += 1;
+        });
+        if hi >= seen {
+            self.end = Some(None);
+        } else if hi >= page_end {
+            self.end = Some(Some(hi));
+        } else {
+            self.pos = hi;
+        }
+    }
+
+    /// `None` while more batches remain; `Some(next_offset)` once the page is
+    /// done, with `next_offset == None` meaning the listing is complete.
+    pub fn finished(&self) -> Option<Option<usize>> {
+        self.end
+    }
+}
+
+/// `{"directory":"<dir>","files":[` — the head of the listing body.
+pub fn write_file_list_head(w: &mut impl core::fmt::Write, dir: Directory) -> core::fmt::Result {
+    write!(w, "{{\"directory\":\"{}\",\"files\":[", dir.as_str())
+}
+
+/// One `{"name":..,"size":..,"modified":..}` object (the pre-paging format).
+pub fn write_file_entry(w: &mut impl core::fmt::Write, e: &FileEntry) -> core::fmt::Result {
+    write!(
+        w,
+        "{{\"name\":\"{}\",\"size\":{},\"modified\":{}}}",
+        e.name(),
+        e.size,
+        e.modified
+    )
+}
+
+/// The tail of the listing body. `count` stays "entries in THIS response" (the old
+/// meaning); `offset`, `next_offset` (`null` when complete) and `complete` are new.
+pub fn write_file_list_tail(
+    w: &mut impl core::fmt::Write,
+    count: usize,
+    offset: usize,
+    next_offset: Option<usize>,
+) -> core::fmt::Result {
+    write!(w, "],\"count\":{},\"offset\":{},\"next_offset\":", count, offset)?;
+    match next_offset {
+        Some(n) => write!(w, "{},\"complete\":false}}", n),
+        None => w.write_str("null,\"complete\":true}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -423,6 +612,179 @@ mod tests {
     fn json_number_without_value_is_none() {
         assert_eq!(json_get_f64(r#"{"max_temp": }"#, "max_temp"), None);
         assert_eq!(json_get_str(r#"{"max_temp": 5}"#, "max_temp"), None);
+    }
+}
+
+#[cfg(test)]
+mod paging_tests {
+    use super::*;
+    use std::string::{String, ToString};
+    use std::vec::Vec;
+
+    /// A fake directory: `(name, size, modified)` in iteration order.
+    type Dir = Vec<(String, u64, u64)>;
+
+    fn dir_of(n: usize) -> Dir {
+        (0..n)
+            .map(|i| (std::format!("log_{i:04}.csv"), 100 + i as u64, 1_000 + i as u64))
+            .collect()
+    }
+
+    /// Render one page exactly as the handler does: the same pager loop, the same
+    /// writers; also counts the directory scans it cost.
+    fn render_page(dir: &Dir, offset: usize) -> (String, usize) {
+        let mut pager = FilePager::new(offset);
+        let mut batch = FileBatch::new();
+        let mut body = String::new();
+        write_file_list_head(&mut body, Directory::Logs).unwrap();
+        let mut count = 0;
+        let mut scans = 0;
+        let next = loop {
+            pager.fill(
+                |f| {
+                    scans += 1;
+                    for (n, s, m) in dir {
+                        f(n, *s, *m);
+                    }
+                },
+                &mut batch,
+            );
+            for e in batch.entries() {
+                if count > 0 {
+                    body.push(',');
+                }
+                write_file_entry(&mut body, e).unwrap();
+                count += 1;
+            }
+            if let Some(next) = pager.finished() {
+                break next;
+            }
+        };
+        write_file_list_tail(&mut body, count, pager.offset(), next).unwrap();
+        (body, scans)
+    }
+
+    /// Pull every name out of a rendered body.
+    fn names(body: &str) -> Vec<String> {
+        body.split("\"name\":\"")
+            .skip(1)
+            .map(|s| s.split('"').next().unwrap().to_string())
+            .collect()
+    }
+
+    /// Follow `next_offset` like the web client until `complete`.
+    fn walk(dir: &Dir) -> (Vec<String>, usize) {
+        let mut all = Vec::new();
+        let mut offset = 0;
+        let mut pages = 0;
+        loop {
+            let (body, _) = render_page(dir, offset);
+            pages += 1;
+            all.extend(names(&body));
+            match json_get_number(&body, "next_offset") {
+                Some(n) => offset = n.parse().unwrap(),
+                None => {
+                    assert!(body.contains("\"complete\":true"), "{body}");
+                    return (all, pages);
+                }
+            }
+            assert!(pages < 100, "paging must terminate");
+        }
+    }
+
+    #[test]
+    fn small_directory_is_one_complete_page_in_the_old_format() {
+        let (body, scans) = render_page(&dir_of(2), 0);
+        assert_eq!(
+            body,
+            "{\"directory\":\"logs\",\"files\":[\
+{\"name\":\"log_0000.csv\",\"size\":100,\"modified\":1000},\
+{\"name\":\"log_0001.csv\",\"size\":101,\"modified\":1001}],\
+\"count\":2,\"offset\":0,\"next_offset\":null,\"complete\":true}"
+        );
+        assert_eq!(scans, 1);
+    }
+
+    #[test]
+    fn empty_directory_is_a_complete_empty_page() {
+        let (body, _) = render_page(&Dir::new(), 0);
+        assert!(body.contains("\"files\":[]"));
+        assert!(body.contains("\"count\":0"));
+        assert!(body.contains("\"complete\":true"));
+    }
+
+    #[test]
+    fn every_size_pages_back_to_the_full_listing_in_order() {
+        // Boundaries around one batch, one page and several pages.
+        for n in [
+            0, 1, 7, 8, 9, 31, 32, 33, 40, 63, 64, 65, 96, 97, 200,
+        ] {
+            let dir = dir_of(n);
+            let want: Vec<String> = dir.iter().map(|e| e.0.clone()).collect();
+            let (got, pages) = walk(&dir);
+            assert_eq!(got, want, "n={n}");
+            // No phantom trailing page: ceil(n / FILE_PAGE), minimum one.
+            assert_eq!(pages, n.div_ceil(FILE_PAGE).max(1), "n={n}");
+        }
+    }
+
+    #[test]
+    fn the_old_truncation_size_is_now_complete() {
+        // 19-25 logs used to be the arena's ceiling; 30 must come back whole.
+        let (got, _) = walk(&dir_of(30));
+        assert_eq!(got.len(), 30);
+    }
+
+    #[test]
+    fn full_page_says_where_the_next_one_starts() {
+        let (body, _) = render_page(&dir_of(40), 0);
+        assert!(body.contains("\"count\":32"));
+        assert!(body.contains("\"next_offset\":32,\"complete\":false"));
+        let (body, _) = render_page(&dir_of(40), 32);
+        assert!(body.contains("\"count\":8"));
+        assert!(body.contains("\"offset\":32"));
+        assert!(body.contains("\"next_offset\":null,\"complete\":true"));
+    }
+
+    #[test]
+    fn page_costs_one_scan_per_batch() {
+        let (_, scans) = render_page(&dir_of(100), 0);
+        assert_eq!(scans, FILE_PAGE / FILE_BATCH);
+    }
+
+    #[test]
+    fn offset_past_the_end_is_an_empty_complete_page() {
+        let (body, _) = render_page(&dir_of(5), 50);
+        assert!(body.contains("\"files\":[]"));
+        assert!(body.contains("\"next_offset\":null,\"complete\":true"));
+        // usize::MAX must not overflow the window arithmetic.
+        let (body, _) = render_page(&dir_of(5), usize::MAX);
+        assert!(body.contains("\"complete\":true"));
+    }
+
+    #[test]
+    fn over_long_name_is_skipped_but_keeps_its_position() {
+        let mut dir = dir_of(3);
+        dir[1].0 = "x".repeat(FILE_NAME_CAP + 1);
+        let (got, _) = walk(&dir);
+        assert_eq!(got, ["log_0000.csv", "log_0002.csv"]);
+        // The name that exactly fits is kept.
+        dir[1].0 = "y".repeat(FILE_NAME_CAP);
+        assert_eq!(walk(&dir).0.len(), 3);
+    }
+
+    #[test]
+    fn query_u64_reads_the_named_number() {
+        assert_eq!(query_u64("offset=32", "offset"), Some(32));
+        assert_eq!(query_u64("a=1&since=18446744073709551615", "since"), Some(u64::MAX));
+        assert_eq!(query_u64("since=7&since=9", "since"), Some(7));
+        assert_eq!(query_u64("since=x&since=9", "since"), Some(9));
+        assert_eq!(query_u64("since=", "since"), None);
+        assert_eq!(query_u64("since=-1", "since"), None);
+        assert_eq!(query_u64("since=1.5", "since"), None);
+        assert_eq!(query_u64("sincere=5", "since"), None);
+        assert_eq!(query_u64("", "since"), None);
+        assert_eq!(query_u64("since", "since"), None);
     }
 }
 

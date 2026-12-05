@@ -491,14 +491,8 @@ mod web {
     const MAX_PROFILES: usize = 32;
     /// Max length of a profile/log filename held on the stack.
     const NAME_CAP: usize = 64;
-    /// Packed-arena byte cap for the streamed `/api/files` listing, and the max
-    /// entries it holds. Sized ≈ the old single-`String` build so peak RAM is
-    /// unchanged, but the body is streamed and always closes as valid JSON.
-    /// Entries past either bound are dropped at an object boundary.
-    const FILE_LIST_ARENA: usize = 2048;
-    const FILE_LIST_MAX: usize = 48;
     /// Upper bound on one rendered `{"name":..,"size":..,"modified":..}` object:
-    /// a `NAME_CAP` (64) name + two 20-digit `u64`s + ~32 bytes of framing.
+    /// a `FILE_NAME_CAP` (64) name + two 20-digit `u64`s + ~32 bytes of framing.
     const FILE_ENTRY_CAP: usize = 160;
     /// Cap on a dynamic success-toast message (`{"message":"…"}`).
     /// Owned inside the tiny `ApiResponse::Message`; the longest is
@@ -883,10 +877,11 @@ mod web {
     async fn files_list(
         dir: heapless::String<16>,
         State(state): State<AppState>,
+        PageOffset(offset): PageOffset,
     ) -> impl IntoResponse {
-        // Guard here (cheap); the directory scan + streaming run in `write_to`.
+        // Guard here (cheap); the directory scans + streaming run in `write_to`.
         match file_guard(&state, &dir, None) {
-            Ok(directory) => ApiResponse::FileList(state, directory),
+            Ok(directory) => ApiResponse::FileList(state, directory, offset),
             Err(resp) => resp,
         }
     }
@@ -1034,8 +1029,9 @@ mod web {
         /// The index page: asset + `{profiles_list}` split + streamed profile list,
         /// all built in `write_to`.
         Index(AppState),
-        /// `GET /api/files/{dir}` — directory scanned + streamed in `write_to`.
-        FileList(AppState, Directory),
+        /// `GET /api/files/{dir}?offset=N` — one page of the directory, scanned +
+        /// streamed in `write_to`.
+        FileList(AppState, Directory, usize),
         /// `{"message":"<msg>"}` with an owned (dynamic) message.
         Message(heapless::String<MSG_CAP>),
         /// The upload-success body `{message,filename,size}`.
@@ -1108,33 +1104,6 @@ mod web {
             .with_headers(CORS)
             .write_to(connection, response_writer)
             .await
-    }
-
-    /// Render each entry of `dir` into `body`'s packed arena (bounded; entries past
-    /// the cap drop at an object boundary, so the JSON stays well-formed). Shared by
-    /// the `FileList` response arm; runs inside `write_to`.
-    fn collect_file_list(storage: &dyn Storage, dir: Directory, body: &mut FileList) {
-        storage.for_each(dir, &mut |name, size, modified| {
-            if body.lens.len() >= body.lens.capacity() {
-                return;
-            }
-            let mut rec = heapless::String::<FILE_ENTRY_CAP>::new();
-            // A name longer than fits (or huge numbers) overflows `rec`; skip that
-            // entry rather than emit a half-written, malformed object.
-            if write!(
-                rec,
-                "{{\"name\":\"{}\",\"size\":{},\"modified\":{}}}",
-                name, size, modified
-            )
-            .is_err()
-            {
-                return;
-            }
-            if body.arena.len() + rec.len() <= body.arena.capacity() {
-                let _ = body.arena.extend_from_slice(rec.as_bytes());
-                let _ = body.lens.push(rec.len() as u16);
-            }
-        });
     }
 
     impl IntoResponse for ApiResponse {
@@ -1306,35 +1275,31 @@ mod web {
                         }
                     }
                 }
-                ApiResponse::FileList(state, dir) => {
-                    let mut body = FileList {
-                        directory: dir,
-                        arena: heapless::Vec::new(),
-                        lens: heapless::Vec::new(),
-                    };
-                    collect_file_list(state.storage, dir, &mut body);
-                    ChunkedResponse::new(body)
-                        .into_response()
-                        .with_headers(CORS)
-                        .write_to(connection, response_writer)
-                        .await
+                ApiResponse::FileList(state, directory, offset) => {
+                    ChunkedResponse::new(FileList {
+                        storage: state.storage,
+                        directory,
+                        offset,
+                    })
+                    .into_response()
+                    .with_headers(CORS)
+                    .write_to(connection, response_writer)
+                    .await
                 }
             }
         }
     }
 
-    /// The `GET /api/files/{dir}` listing, rendered once into a packed arena then
-    /// streamed as a chunked response. `arena` holds the entry JSON objects
-    /// back-to-back; `lens` records each object's byte length so [`write_chunks`]
-    /// can slice and comma-join them without scanning for a separator. Bounded by
-    /// [`FILE_LIST_ARENA`] / [`FILE_LIST_MAX`]; entries past either bound are
-    /// dropped at an object boundary, so the emitted JSON is always well-formed.
+    /// One page of the `GET /api/files/{dir}` listing, streamed as a chunked
+    /// response. It holds only references: the entries are read from [`Storage`]
+    /// a batch at a time inside [`write_chunks`] (see [`api::FilePager`]), so no
+    /// per-listing arena exists and the listing can never be silently cut short.
     ///
     /// [`write_chunks`]: Chunks::write_chunks
     pub(super) struct FileList {
+        storage: &'static dyn Storage,
         directory: Directory,
-        arena: heapless::Vec<u8, FILE_LIST_ARENA>,
-        lens: heapless::Vec<u16, FILE_LIST_MAX>,
+        offset: usize,
     }
 
     impl Chunks for FileList {
@@ -1346,30 +1311,55 @@ mod web {
             self,
             mut chunk_writer: ChunkWriter<W>,
         ) -> Result<ChunksWritten, W::Error> {
-            let mut prefix = heapless::String::<96>::new();
-            let _ = write!(
-                prefix,
-                "{{\"directory\":\"{}\",\"files\":[",
-                self.directory.as_str()
-            );
-            chunk_writer.write_chunk(prefix.as_bytes()).await?;
+            let mut head = heapless::String::<96>::new();
+            let _ = api::write_file_list_head(&mut head, self.directory);
+            chunk_writer.write_chunk(head.as_bytes()).await?;
 
-            // Emit each pre-rendered object, comma-separated, slicing the arena by
-            // the recorded lengths (kept in lockstep with the handler's render).
-            let mut off = 0usize;
-            for (i, &len) in self.lens.iter().enumerate() {
-                if i > 0 {
-                    chunk_writer.write_chunk(b",").await?;
+            let mut pager = api::FilePager::new(self.offset);
+            let mut batch = api::FileBatch::new();
+            let mut count = 0usize;
+            let next_offset = loop {
+                pager.fill(|f| self.storage.for_each(self.directory, f), &mut batch);
+                for entry in batch.entries() {
+                    if count > 0 {
+                        chunk_writer.write_chunk(b",").await?;
+                    }
+                    let mut rec = heapless::String::<FILE_ENTRY_CAP>::new();
+                    // Cannot overflow (names are capped at `FILE_NAME_CAP`); if it
+                    // ever did, skip the entry rather than emit half an object.
+                    if api::write_file_entry(&mut rec, entry).is_ok() {
+                        chunk_writer.write_chunk(rec.as_bytes()).await?;
+                        count += 1;
+                    }
                 }
-                let end = off + len as usize;
-                chunk_writer.write_chunk(&self.arena[off..end]).await?;
-                off = end;
-            }
+                if let Some(next) = pager.finished() {
+                    break next;
+                }
+            };
 
-            let mut suffix = heapless::String::<24>::new();
-            let _ = write!(suffix, "],\"count\":{}}}", self.lens.len());
-            chunk_writer.write_chunk(suffix.as_bytes()).await?;
+            let mut tail = heapless::String::<96>::new();
+            let _ = api::write_file_list_tail(&mut tail, count, pager.offset(), next_offset);
+            chunk_writer.write_chunk(tail.as_bytes()).await?;
             chunk_writer.finalize().await
+        }
+    }
+
+    /// The optional `?offset=N` of `GET /api/files/{dir}`, read straight from the
+    /// query string (no serde, so no deserializer is added to the handler future).
+    /// Absent or malformed means the first page.
+    pub(super) struct PageOffset(usize);
+
+    impl<'r, S> picoserve::extract::FromRequestParts<'r, S> for PageOffset {
+        type Rejection = core::convert::Infallible;
+        async fn from_request_parts(
+            _state: &'r S,
+            parts: &picoserve::request::RequestParts<'r>,
+        ) -> Result<Self, Self::Rejection> {
+            let offset = parts
+                .query()
+                .and_then(|q| api::query_u64(q.0, "offset"))
+                .map_or(0, |v| usize::try_from(v).unwrap_or(usize::MAX));
+            Ok(PageOffset(offset))
         }
     }
 
