@@ -7,6 +7,7 @@ import type {
 	KilnConfig,
 	KilnStatus,
 	ListFilesResponse,
+	LogChunk,
 	RunProfileRequest,
 	RunProfileResponse,
 	SaveConfigResponse,
@@ -26,9 +27,16 @@ import type {
  * wait). Longer than the 10s default since a transfer outlasts a status poll,
  * but sized for the server's 500KB cap: ~500KB completes well under 60s even on
  * weak WiFi (needs only ~8.5KB/s), so a stalled transfer aborts promptly and
- * frees one of the Pico's 2 connection slots instead of lingering for minutes.
+ * frees the Pico's single web worker instead of lingering for minutes.
  */
 const FILE_TRANSFER_TIMEOUT_MS = 60_000;
+
+/**
+ * Upper bound on listing pages fetched for one directory. The firmware pages 32
+ * entries at a time, so 64 pages is 2048 files: far beyond what the flash holds,
+ * and it keeps a misbehaving server from looping the client forever.
+ */
+const MAX_LIST_PAGES = 64;
 
 export class PicoAPIError extends Error {
 	constructor(
@@ -129,12 +137,18 @@ export class PicoAPIClient {
 	// === Logs Endpoints ===
 
 	/**
-	 * Fetch the live log tail: a plain-text snapshot of the firmware RAM ring
-	 * (GET /api/logs). Polled by the client to tail logs. Returns the raw text
-	 * body (not JSON), so it bypasses the JSON `request` helper.
+	 * Fetch the live log tail from the firmware RAM ring (GET /api/logs). Polled
+	 * by the client to tail logs. Returns the raw text body (not JSON), so it
+	 * bypasses the JSON `request` helper.
+	 *
+	 * With `since` (a `seq` from an earlier call) newer firmware returns only the
+	 * lines written after it. Firmware that predates that sends no `X-Log-Seq`
+	 * header (`seq: null`) and always returns the whole ring, so callers must treat
+	 * a null `seq` as "replace, don't append".
 	 */
-	async getLogs(): Promise<string> {
-		const url = `${this.baseURL}/api/logs`;
+	async getLogs(since?: number): Promise<LogChunk> {
+		const query = since === undefined ? "" : `?since=${since}`;
+		const url = `${this.baseURL}/api/logs${query}`;
 		const response = await this.fetchWithTimeout(url);
 		if (!response.ok) {
 			const errorText = await response.text().catch(() => "Unknown error");
@@ -143,7 +157,15 @@ export class PicoAPIClient {
 				response.status,
 			);
 		}
-		return await response.text();
+		// The headers are readable cross-origin only because the firmware lists them
+		// in Access-Control-Expose-Headers; without that they come back null and we
+		// degrade to the full-snapshot behaviour.
+		const rawSeq = response.headers.get("X-Log-Seq");
+		return {
+			text: await response.text(),
+			seq: rawSeq !== null && /^\d+$/.test(rawSeq) ? Number(rawSeq) : null,
+			reset: response.headers.get("X-Log-Reset") === "1",
+		};
 	}
 
 	// === Control Endpoints ===
@@ -285,11 +307,53 @@ export class PicoAPIClient {
 	// === File Management Endpoints ===
 
 	/**
-	 * List all files in a directory (profiles or logs)
+	 * List all files in a directory (profiles, logs or diag)
 	 * Only works when kiln is IDLE
+	 *
+	 * Newer firmware pages the listing (`next_offset` / `complete`); this follows
+	 * the pages and returns every entry in the firmware's order, merged by name in
+	 * case a file was deleted between pages. Older firmware and the MicroPython
+	 * server return everything in one response with no paging fields, which is
+	 * passed through untouched.
 	 */
 	async listFiles(directory: FileDirectory): Promise<ListFilesResponse> {
-		return this.request<ListFilesResponse>(`/api/files/${directory}`);
+		const path = `/api/files/${directory}`;
+		const first = await this.request<ListFilesResponse>(path);
+		if (first.complete !== false || typeof first.next_offset !== "number") {
+			return first;
+		}
+
+		const files = [...first.files];
+		const seen = new Set(files.map((f) => f.name));
+		// Where the walk would continue; stays non-null if it ends early.
+		let resumeAt: number | null = first.next_offset;
+		for (let page = 1; page < MAX_LIST_PAGES && resumeAt !== null; page++) {
+			const res: ListFilesResponse = await this.request<ListFilesResponse>(
+				`${path}?offset=${resumeAt}`,
+			);
+			for (const file of res.files) {
+				if (!seen.has(file.name)) {
+					seen.add(file.name);
+					files.push(file);
+				}
+			}
+			if (res.complete !== false || typeof res.next_offset !== "number") {
+				resumeAt = null;
+			} else if (res.next_offset > resumeAt) {
+				resumeAt = res.next_offset;
+			} else {
+				break; // the server did not advance: stop rather than loop to the cap
+			}
+		}
+		return {
+			directory: first.directory,
+			count: files.length,
+			files,
+			offset: 0,
+			// Non-null only when the walk was cut short (page cap or a stuck server).
+			next_offset: resumeAt,
+			complete: resumeAt === null,
+		};
 	}
 
 	/**
@@ -301,7 +365,7 @@ export class PicoAPIClient {
 		// the file body (text/csv or application/json) with no JSON wrapper,
 		// avoiding ~4x RAM amplification on the Pico. Uses a generous but bounded
 		// timeout instead of none, so a stalled transfer aborts client-side and
-		// frees the Pico's (only 2) connection slots.
+		// frees the Pico's single web worker.
 		const url = `${this.baseURL}/api/files/${directory}/${filename}`;
 		const response = await this.fetchWithTimeout(
 			url,

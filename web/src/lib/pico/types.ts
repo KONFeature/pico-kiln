@@ -167,8 +167,26 @@ export interface FileMetadata {
 
 export interface ListFilesResponse {
 	directory: FileDirectory;
+	/** Entries in `files`. */
 	count: number;
 	files: FileMetadata[];
+	// Paging fields, sent by newer Rust firmware and absent on older firmware and
+	// the MicroPython server (which always return the whole listing at once).
+	/** Directory position this page started at. */
+	offset?: number;
+	/** Where the next page starts; null once the listing is complete. */
+	next_offset?: number | null;
+	/** True when `files` is the whole directory. Absent means "assume complete". */
+	complete?: boolean;
+}
+
+/** One poll of the live log tail (GET /api/logs[?since=N]). */
+export interface LogChunk {
+	text: string;
+	/** `X-Log-Seq`: where to resume from; null on firmware without incremental logs. */
+	seq: number | null;
+	/** `X-Log-Reset`: the requested `since` was unusable, `text` is a full snapshot. */
+	reset: boolean;
 }
 
 export interface DeleteFileResponse {

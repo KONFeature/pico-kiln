@@ -16,6 +16,7 @@ import {
 import { readFileAsText } from "../utils";
 import { type PicoAPIClient, PicoAPIError } from "./client";
 import { usePico } from "./context";
+import { type LogTail, mergeLogChunk, sinceFor } from "./log-tail";
 import type {
 	CancelScheduledResponse,
 	DeleteFileResponse,
@@ -92,7 +93,7 @@ export function useKilnStatus(
 				const native = await getKilnStatus();
 				if (native) return native;
 				// No snapshot yet. If the supervisor is configured it is the ONLY
-				// poller allowed to touch the 2-connection-limited kiln — never open
+				// poller allowed to touch the kiln (one web worker) — never open
 				// a second direct fetch. Nudge it and reuse the last cached status
 				// (live events also populate the cache) until its first poll lands.
 				const health = await getMonitoringStatus();
@@ -569,10 +570,16 @@ export function useUploadFiles() {
 // === Logs Hooks ===
 
 /**
- * Hook to poll the live log tail (GET /api/logs RAM-ring snapshot). Unlike the
- * diag flash files, this works in ANY kiln state (it reads RAM, no IDLE gate),
- * so it can monitor a firing in progress. Pass `paused` to stop polling and
- * `intervalMs` to set the cadence (default 3000ms).
+ * Hook to poll the live log tail (GET /api/logs RAM ring). Unlike the diag flash
+ * files, this works in ANY kiln state (it reads RAM, no IDLE gate), so it can
+ * monitor a firing in progress. Pass `paused` to stop polling and `intervalMs` to
+ * set the cadence (default 3000ms).
+ *
+ * The first poll fetches the whole ring; later polls ask only for what is newer
+ * (`?since=<X-Log-Seq>`) and append, so a poll costs a few hundred bytes instead
+ * of the whole 8 KiB. Firmware without incremental logs sends no sequence, and
+ * then every poll replaces the text exactly as before. The accumulated tail lives
+ * in the query cache, so every observer and remount continues from the same place.
  */
 export function useLiveLogs(params?: {
 	paused?: boolean;
@@ -580,13 +587,18 @@ export function useLiveLogs(params?: {
 }) {
 	const { paused = false, intervalMs = 3000 } = params ?? {};
 	const { client, isConfigured } = usePico();
+	const queryClient = useQueryClient();
 
-	return useQuery<string, PicoAPIError>({
+	return useQuery<LogTail, PicoAPIError, string>({
 		queryKey: picoKeys.logs,
 		queryFn: async () => {
 			assertClient(client);
-			return await client.getLogs();
+			const origin = client.getBaseURL();
+			const prev = queryClient.getQueryData<LogTail>(picoKeys.logs);
+			const chunk = await client.getLogs(sinceFor(prev, origin));
+			return mergeLogChunk(prev, chunk, origin);
 		},
+		select: (tail) => tail.text,
 		enabled: isConfigured && Boolean(client),
 		refetchInterval: paused ? false : intervalMs,
 		staleTime: 0,
