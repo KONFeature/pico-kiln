@@ -6,6 +6,7 @@ import {
 	useQuery,
 	useQueryClient,
 } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
 import {
 	getKilnStatus,
 	getMonitoringStatus,
@@ -32,6 +33,11 @@ import type {
 	StopTuningResponse,
 	TuningMode,
 } from "./types";
+
+// File listings only change when this app (or a re-flash) changes them, and
+// every refetch makes the Pico walk its flash directory — so revalidate at the
+// staleTime cadence instead of every 30 s.
+const FILES_REFRESH_MS = 1000 * 60 * 5;
 
 // Query keys for TanStack Query
 export const picoKeys = {
@@ -389,8 +395,25 @@ export function useListFiles(
 	options?: Partial<UseQueryOptions<ListFilesResponse, PicoAPIError>>,
 ) {
 	const { client, isConfigured } = usePico();
+	const queryClient = useQueryClient();
 	const { data: status } = useKilnStatus();
 	const isFileOpsAvailable = status?.state === "IDLE";
+
+	// A firing or tuning run that just ended (known non-IDLE state -> IDLE) has
+	// written new log files: revalidate now instead of waiting for the slow
+	// FILES_REFRESH_MS cadence. cancelRefetch:false dedupes the several mounted
+	// observers of the same listing into one request.
+	const prevState = useRef(status?.state);
+	useEffect(() => {
+		const prev = prevState.current;
+		prevState.current = status?.state;
+		if (prev !== undefined && prev !== "IDLE" && status?.state === "IDLE") {
+			queryClient.invalidateQueries(
+				{ queryKey: picoKeys.files(directory) },
+				{ cancelRefetch: false },
+			);
+		}
+	}, [status?.state, directory, queryClient]);
 
 	return useQuery<ListFilesResponse, PicoAPIError>({
 		queryKey: picoKeys.files(directory),
@@ -400,10 +423,10 @@ export function useListFiles(
 		},
 		enabled: isConfigured && Boolean(client),
 		// If file operations not available (kiln running), use stale data and don't refetch
-		refetchInterval: isFileOpsAvailable ? 30000 : false, // Only refetch every 30s when IDLE
+		refetchInterval: isFileOpsAvailable ? FILES_REFRESH_MS : false, // Only refetch when IDLE
 		refetchOnWindowFocus: isFileOpsAvailable, // Only refetch on focus when IDLE
 		// Keep data for long time since files don't change often
-		staleTime: isFileOpsAvailable ? 1000 * 60 * 5 : Number.POSITIVE_INFINITY, // 5 min when IDLE, never stale when running
+		staleTime: isFileOpsAvailable ? FILES_REFRESH_MS : Number.POSITIVE_INFINITY, // 5 min when IDLE, never stale when running
 		gcTime: 1000 * 60 * 60 * 24, // Keep in cache for 24 hours
 		// Show cached data immediately while fetching
 		placeholderData: (previousData) => previousData,
