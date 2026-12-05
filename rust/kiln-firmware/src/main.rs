@@ -55,17 +55,17 @@ static REBOOT: StaticCell<RebootSignal> = StaticCell::new();
 /// app until then, and resets if it never comes — "unsafe to operate".
 static READY: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
+/// USB-NCM wired interface switch (see the note in `core0_main`). Module-level so
+/// `dhcp_server_task`'s `pool_size` can follow it: with USB off only the SoftAP ever
+/// runs a DHCP server, so the second pool slot would be dead `.bss`.
+pub(crate) const USE_USB_NCM: bool = false;
+
 /// Core 1's dedicated stack and executor (kept off Core 0's executor entirely).
 /// 16 KiB: measured high-water hit 7188 B on the old 8 KiB stack (~492 B from the
 /// MSPLIM guard trip) and jumped +3 KiB mid-run — too thin for the safety-critical
 /// control core. Cost: +8 KiB `.bss`, taken from the Core 0 stack region.
 /// See PICOSERVE_RAM.md ("MEASURED — real high-water", device numbers from the
 /// older picoserve).
-/// USB-NCM wired interface switch (see the note in `core0_main`). Module-level so
-/// `dhcp_server_task`'s `pool_size` can follow it: with USB off only the SoftAP ever
-/// runs a DHCP server, so the second pool slot would be dead `.bss`.
-pub(crate) const USE_USB_NCM: bool = false;
-
 const CORE1_STACK_BYTES: u32 = 16384;
 static CORE1_STACK: StaticCell<Stack<{ CORE1_STACK_BYTES as usize }>> = StaticCell::new();
 static EXECUTOR1: StaticCell<Executor> = StaticCell::new();
