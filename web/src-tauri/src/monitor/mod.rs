@@ -364,6 +364,9 @@ impl Monitor {
                     let _ = std::fs::remove_file(dir.join("kiln_url.txt"));
                 }
             }
+            // Serialised with history writes so an in-flight append of the old
+            // kiln's rows can't recreate the file after this delete.
+            let _io = self.inner.io_lock.lock().expect("io lock poisoned");
             let _ = std::fs::remove_file(dir.join("kiln_history.csv"));
         }
         // Poll the new target now (or go back to sleep if there is none).
@@ -438,8 +441,18 @@ impl Monitor {
     /// a control action shows up quickly despite the firmware's update lag.
     /// Goes through the single loop rather than polling here, preserving the
     /// one-poller-per-kiln invariant.
+    ///
+    /// A no-op while the kiln is failing: the UI re-nudges on every status
+    /// refetch while it has no data, and honouring that would turn the offline
+    /// backoff into a 1.5 s poll loop. A URL change wakes the loop by itself.
     pub fn request_refresh(&self) {
-        self.inner.st().burst_until = now_ms() + REFRESH_BURST_MS;
+        {
+            let mut st = self.inner.st();
+            if st.consecutive_failures > 0 {
+                return;
+            }
+            st.burst_until = now_ms() + REFRESH_BURST_MS;
+        }
         self.inner.wake.notify_one();
     }
 
@@ -544,7 +557,16 @@ impl Monitor {
         let _ = app.emit("kiln://sample", &point);
         self.emit_monitoring_if_changed(app);
 
-        self.update_notification(app, notification_content(&status));
+        // After an outage an idle kiln has no content of its own; replace the
+        // "unreachable" text instead of leaving it up until the service demotes.
+        let content = notification_content(&status).or_else(|| {
+            let st = self.inner.st();
+            st.last_notif
+                .as_deref()
+                .is_some_and(|k| k.starts_with(UNREACHABLE_TITLE))
+                .then(|| ("Monitoring kiln".to_string(), "Kiln reachable again".to_string()))
+        });
+        self.update_notification(app, content);
         self.fire_alerts(app, alerts);
     }
 
@@ -627,26 +649,26 @@ impl Monitor {
         let Some(dir) = dir else {
             return;
         };
-        let plan = {
-            let mut st = self.inner.st();
-            let plan = plan_persist(&st.history, st.persisted_rows, st.persisted_t);
-            match &plan {
-                PersistPlan::Nothing => {}
-                PersistPlan::Append { rows, .. } => st.persisted_rows += rows,
-                PersistPlan::Rewrite { rows, .. } => st.persisted_rows = *rows,
-            }
-            if !matches!(plan, PersistPlan::Nothing) {
-                st.persisted_t = st.history.last().map_or(0, |p| p.t);
-            }
-            plan
-        };
-        if matches!(plan, PersistPlan::Nothing) {
-            return;
-        }
-        // Keep the disk write off the poll task's executor thread.
+        // Keep the disk write off the poll task's executor thread. Planning
+        // happens inside the task, under `io_lock` (order: io_lock, then state):
+        // each task plans from the state as it is when it actually writes, so
+        // blocking-pool reordering can't replay a stale plan.
         let monitor = self.clone();
         tauri::async_runtime::spawn_blocking(move || {
             let _io = monitor.inner.io_lock.lock().expect("io lock poisoned");
+            let plan = {
+                let mut st = monitor.inner.st();
+                let plan = plan_persist(&st.history, st.persisted_rows, st.persisted_t);
+                match &plan {
+                    PersistPlan::Nothing => {}
+                    PersistPlan::Append { rows, .. } => st.persisted_rows += rows,
+                    PersistPlan::Rewrite { rows, .. } => st.persisted_rows = *rows,
+                }
+                if !matches!(plan, PersistPlan::Nothing) {
+                    st.persisted_t = st.history.last().map_or(0, |p| p.t);
+                }
+                plan
+            };
             if apply_persist(&dir, &plan).is_err() {
                 // Unknown file contents: rewrite it whole next time.
                 monitor.inner.st().persisted_rows = 0;
@@ -721,6 +743,8 @@ fn push_history_at(history: &mut Vec<HistoryPoint>, point: HistoryPoint, now: i6
     }
 }
 
+const UNREACHABLE_TITLE: &str = "Kiln unreachable";
+
 /// Ongoing-notification text once the kiln stopped answering: say so, with the
 /// last reading and its age (minute granularity so it re-posts rarely).
 fn unreachable_content(latest: Option<&Value>, age_ms: Option<i64>) -> (String, String) {
@@ -734,7 +758,7 @@ fn unreachable_content(latest: Option<&Value>, age_ms: Option<i64>) -> (String, 
         ),
         _ => "No reading received yet".to_string(),
     };
-    ("Kiln unreachable".to_string(), body)
+    (UNREACHABLE_TITLE.to_string(), body)
 }
 
 /// Compact wall of text for the ongoing notification, or `None` when there is
@@ -1037,6 +1061,21 @@ mod tests {
         assert_eq!(title, "Kiln unreachable");
         assert_eq!(body, "Last reading 1044\u{b0}C \u{b7} 3m ago");
         assert_eq!(unreachable_content(None, None).1, "No reading received yet");
+    }
+
+    #[test]
+    fn refresh_does_not_defeat_the_offline_backoff() {
+        let m = Monitor::new();
+        m.request_refresh();
+        assert!(m.inner.st().burst_until > 0, "online refresh starts a burst");
+        {
+            let mut st = m.inner.st();
+            st.burst_until = 0;
+            st.consecutive_failures = 1;
+        }
+        m.request_refresh();
+        assert_eq!(m.inner.st().burst_until, 0, "offline refresh must not burst");
+        assert!(m.next_delay() >= Duration::from_secs(60));
     }
 
     #[test]
