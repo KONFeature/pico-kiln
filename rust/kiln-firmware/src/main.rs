@@ -23,7 +23,7 @@
 #![no_main]
 
 use embassy_executor::Executor;
-use embassy_futures::select::select;
+use embassy_futures::select::{select, select3};
 use embassy_rp::gpio::{Level, Output};
 use embassy_rp::multicore::{spawn_core1, Stack};
 use embassy_rp::Peri;
@@ -312,11 +312,18 @@ async fn control_task(
             // flash (PAUSE_WAKE) instead of only noticing at the next sub-tick
             // boundary — collapses Core 0's busy-spin in `request_pause` from up
             // to ~sub_ms down to the flash-op time itself.
-            let _ = select(
+            let _ = select3(
                 Timer::after(Duration::from_millis(sub_ms)),
                 flash_handshake::PAUSE_WAKE.wait(),
+                commands.ready_to_receive(),
             )
             .await;
+
+            // Apply commands the moment they arrive (Stop/Shutdown within one
+            // sub-tick, not at the next 1 s outer tick).
+            while let Ok(cmd) = commands.try_receive() {
+                controller.apply_command(cmd, Instant::now().as_millis(), NtpClock::unix_seconds_i64());
+            }
 
             // Flash handshake: if Core 0 is about to program flash, de-energise
             // the SSR now (flash still live) and park in RAM until it is done.

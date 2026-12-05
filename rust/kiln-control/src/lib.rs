@@ -360,6 +360,30 @@ mod tests {
     }
 
     #[test]
+    fn stop_applied_between_ticks_de_energises_before_the_next_iterate() {
+        let mut c = new_controller();
+        let profile = Profile::new(&[Step::ramp(1200.0, Some(10_000.0), None)]).unwrap();
+        c.iterate(None, 500, 0);
+        c.iterate(
+            Some(Command::RunProfile {
+                profile: name("glaze.json"),
+                parsed: profile,
+            }),
+            1_000,
+            1,
+        );
+        c.iterate(None, 2_000, 2);
+        assert!(c.ssr_subtick(21_000).unwrap(), "relay ON at high duty");
+
+        // 300 ms after the last outer tick, 700 ms before the next one.
+        let off_before = c.ssr().force_off_count;
+        c.apply_command(Command::Stop, 21_300, 21);
+        assert_eq!(c.state(), KilnState::Idle);
+        assert!(c.ssr().force_off_count > off_before);
+        assert!(!c.ssr_subtick(21_400).unwrap(), "relay stays OFF at the next sub-tick");
+    }
+
+    #[test]
     fn scheduled_profile_fires_when_due() {
         let mut c = new_controller();
         let profile = Profile::new(&[Step::hold(100.0, 10_000.0)]).unwrap();

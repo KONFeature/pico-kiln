@@ -336,6 +336,15 @@ where
         Ok(on)
     }
 
+    /// Apply a command between outer ticks (the async runner calls this from the
+    /// SSR sub-tick loop the moment a command arrives, so a Stop/Shutdown takes
+    /// effect within one sub-tick instead of waiting for the next 1 s `iterate`).
+    /// Same handler `iterate` runs first thing each tick; does not read the sensor,
+    /// feed the watchdog or advance the PID.
+    pub fn apply_command(&mut self, cmd: Command, now_ms: u64, wall_s: i64) {
+        self.handle_command(cmd, now_ms, wall_s);
+    }
+
     /// Immediately de-energise the relay(s) and zero the duty — the EMERGENCY
     /// path (sensor fault, over-temp, stop). Zeroing the schedule keeps the
     /// relay off until a fresh `set_output`.
