@@ -318,7 +318,10 @@ impl KilnController {
     pub fn update(&mut self, current_temp: f32, now_ms: i64) -> f32 {
         self.current_temp = current_temp;
 
-        if current_temp > self.cfg.max_temp {
+        // Written as the negated "within limit" so NaN (current_temp or max_temp)
+        // trips the cutoff instead of silently disabling it.
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
+        if !(current_temp <= self.cfg.max_temp) {
             self.set_error(KilnError::MaxTempExceeded {
                 temp: current_temp,
                 max: self.cfg.max_temp,

@@ -81,6 +81,9 @@ impl<const CAP: usize> TempFilter<CAP> {
         }
 
         let temp = raw + self.offset;
+        if !temp.is_finite() {
+            return self.fault(); // offset overflow / NaN: never feed it to the PID
+        }
         self.push_sample(temp);
         let filtered = self.median();
 

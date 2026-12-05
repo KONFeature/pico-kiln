@@ -16,6 +16,11 @@
 /// libm-free for `no_std`.
 #[inline]
 fn clamp(x: f32, lo: f32, hi: f32) -> f32 {
+    // NaN fails every comparison below and would fall through to `hi` (full
+    // power). Fail safe: a non-number is "no heat".
+    if x.is_nan() {
+        return lo;
+    }
     let m = if x < hi { x } else { hi }; // min(x, hi)
     if m > lo {
         m

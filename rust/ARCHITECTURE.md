@@ -116,6 +116,15 @@ columns), which belongs in `kiln-app`, not core:
 |---------------------|---------------|-----|
 | recovery I/O | `server/recovery.py` `_find_most_recent_log` / `_parse_last_log_entry` (244-355) | filesystem scan + CSV parse; feeds the parsed `LastLogEntry` into `kiln-core::recovery::check_recovery` |
 
+**Deliberate departure: non-finite values fail safe.** The Python reference has no
+NaN semantics: `clamp(NaN)` falls through to the upper bound (100 % power) and
+`temp > NaN` is always false (no over-temp cutoff). The port departs on purpose:
+`pid::clamp` maps NaN to the lower bound (no heat), `KilnController::update` trips
+`MaxTempExceeded` unless `current_temp <= max_temp` holds (so a NaN reading *or*
+limit errors out), and `TempFilter` counts a non-finite `raw + offset` as a sensor
+fault. Golden fixtures are all finite, so the replays are unaffected;
+`tests/sa_nan.rs` pins the behaviour.
+
 ### `kiln-hal` — the hands (status: `max31856` + `ssr` + `platform` traits + `MultiSsr` done ✅; `lcd` planned)
 
 Thin drivers generic over `embedded-hal` 1.0 traits (`SpiDevice`, `OutputPin`),
