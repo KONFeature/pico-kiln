@@ -34,7 +34,7 @@ embassy-futures = "0.1"
 cyw43 = { version = "0.7", features = ["firmware-logs", "log"] }
 cyw43-pio = "0.10"
 
-picoserve = { version = "0.20", features = ["embassy", "log"] }
+picoserve = { version = "0.21", features = ["embassy", "log"] }
 
 embedded-hal = "1.0"
 embedded-hal-bus = "0.3"
@@ -46,7 +46,7 @@ rp-pac = { version = "7", features = ["rp235x"] }
 static_cell = "2"
 heapless = "0.9"
 # 0.9 matches embassy-net / cyw43 0.7, so `StaticConfigV4.dns_servers` is built
-# with this same crate (no alias). picoserve 0.20 and usb-device still pull 0.8
+# with this same crate (no alias). picoserve 0.21 and usb-device still pull 0.8
 # internally; none of our code touches those types.
 cortex-m = "0.7"
 cortex-m-rt = "0.7"
@@ -77,10 +77,12 @@ littlefs2-sys = { version = "0.4", features = ["tinyrlibc"] }
 # `embassy_usb::class::cdc_ncm::embassy_net`. (cargo-verified 2026-10-14.)
 embassy-usb = "0.6"
 # Instance-based DHCP server (one `DhcpServer` value per stack) so the fallback
-# SoftAP and the USB-NCM stack can each lease addresses at the same time. 0.6.x
+# SoftAP and the USB-NCM stack can each lease addresses at the same time. 0.8.x
 # resolves against embassy-net 0.9.1 + smoltcp 0.13.1 (ours) — a single net
-# stack, no duplicate. (0.2.x pulled embassy-net 0.7; cargo-verified 2026-10-14.)
-leasehund = "0.6"
+# stack, no duplicate. (0.2.x pulled embassy-net 0.7; cargo-verified 2026-12-05.)
+# 0.8 made `run()` return `Result<Infallible, BindError>` instead of `!` (see
+# src/dhcp.rs).
+leasehund = "0.8"
 
 # NOTE: no `panic-halt` — `main.rs` defines its own `#[panic_handler]` that
 # de-energises the SSR before halting (two handlers would collide).
@@ -111,7 +113,7 @@ stack-debug = []
 # + inlining that collapses picoserve's nesting, cutting the poll's stack far below
 # the limit. Flash cost (~+150 KiB) is irrelevant against the 2560 KiB region.
 # Re-measure stack headroom if the route table or picoserve version changes
-# (last bumped to picoserve 0.20 on 2026-10-14 — NOT yet re-measured on device:
+# (last bumped to picoserve 0.21 on 2026-12-05 — NOT yet re-measured on device:
 # flash a `stack-debug` image and read the high-water log before shipping).
 [profile.release]
 opt-level = 2

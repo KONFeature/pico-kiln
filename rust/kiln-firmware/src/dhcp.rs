@@ -23,7 +23,7 @@ pub async fn dhcp_server_task(
     pool_start: Ipv4Addr,
     pool_end: Ipv4Addr,
 ) -> ! {
-    // leasehund 0.5.1: `DhcpServer::<MAX_CLIENTS, N_DNS>::new(server_ip, mask,
+    // leasehund 0.8: `DhcpServer::<MAX_CLIENTS, N_DNS>::new(server_ip, mask,
     // router, dns, pool_start, pool_end)`. One DNS slot (= the gateway). These are
     // setup-only links (a single phone/USB host at a time); a 4-lease table is
     // ample headroom over the one expected client (covers a reconnect with a stale
@@ -36,7 +36,10 @@ pub async fn dhcp_server_task(
         pool_start,
         pool_end,
     );
-    // leasehund's `run(&mut self, stack: Stack<'_>) -> !` takes the (Copy) stack
-    // by value and never returns, which satisfies this task's `-> !`.
-    server.run(stack).await
+    // leasehund's `run(&mut self, stack: Stack<'_>)` takes the (Copy) stack by
+    // value and only ever returns `Err(BindError)` (port 67 could not be bound).
+    // Panic on it: 0.5-0.7 panicked inside `run` on the same condition, and the
+    // panic handler de-energises the SSR, so the behaviour is unchanged.
+    let Err(error) = server.run(stack).await;
+    panic!("DHCP server: cannot bind UDP port 67: {:?}", error)
 }

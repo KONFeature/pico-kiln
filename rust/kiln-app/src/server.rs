@@ -512,13 +512,13 @@ mod web {
     /// emit a silently truncated body.
     const RENDER_CAP: usize = 2048;
 
-    /// Router-construction props implementing picoserve 0.20's [`AppBuilder`].
+    /// Router-construction props implementing picoserve 0.21's [`AppBuilder`].
     /// Using the trait (rather than a bare module-level `type Foo = impl ...`)
     /// gives the opaque router type a single defining use inside `build_app`, so
     /// the `#[embassy_executor::task]` [`web_task`] — which must name the router
     /// type — does not form a type-resolution cycle with the alias. The shared
     /// [`AppState`] is baked in via `with_state`, leaving the stateless
-    /// `Router<P>` that picoserve 0.20's `Server` serves.
+    /// `Router<P>` that picoserve 0.21's `Server` serves.
     pub struct AppProps {
         pub state: AppState,
     }
@@ -575,7 +575,7 @@ mod web {
                         .delete(file_delete)
                         .options(cors_preflight_file),
                 )
-                // Bake the shared state in: picoserve 0.20 serves a stateless
+                // Bake the shared state in: picoserve 0.21 serves a stateless
                 // `Router<P>`, with the state carried inside the router itself.
                 .with_state(self.state)
         }
@@ -594,7 +594,7 @@ mod web {
 
     /// CORS preflight responder: 200 with an empty body; the CORS headers are
     /// added by [`ApiResponse`]'s `IntoResponse` (the `Text` arm), matching the
-    /// reference's blanket OPTIONS handler. picoserve 0.20 requires a method
+    /// reference's blanket OPTIONS handler. picoserve 0.21 requires a method
     /// handler to accept the route's path parameters, so the three arities get
     /// distinct (parameter-ignoring) entry points.
     async fn cors_preflight() -> impl IntoResponse {
