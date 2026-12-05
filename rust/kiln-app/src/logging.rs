@@ -672,7 +672,11 @@ impl Chunks for RingSnapshot {
         while window.from < window.to {
             let piece = LOG_RING.lock(|r| r.borrow().copy_window(&window, &mut buf));
             if piece.len == 0 {
-                break; // exhausted (or the ring overtook the rest of the window)
+                // Exhausted, or the ring overtook the rest of the window. It is also
+                // what a single record longer than LOG_PIECE would do (X-Log-Seq has
+                // already advanced past it, so the client would lose the rest); that
+                // cannot happen while log lines stay well under 1 KiB (diag lines <= 128 B).
+                break;
             }
             chunk_writer.write_chunk(&buf[..piece.len]).await?;
             window.from = piece.end();

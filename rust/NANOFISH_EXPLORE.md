@@ -29,7 +29,7 @@ the `kiln-app` HTTP server (`picoserve` 0.18) for [`nanofish`](https://crates.io
 ## Why it looked attractive
 
 - **no-alloc + caller-owned buffers** → predictable RAM. picoserve leans on `alloc`
-  and each worker future is **~84 KB** (the single biggest static-RAM lever — see
+  and each worker future was **~84 KB** at picoserve 0.18–0.20 (a pool slot is 21,016 B at 0.21; see `PICOSERVE_RAM.md`; the single biggest static-RAM lever — see
   `kiln-app/src/api.rs:16` and `server.rs:60`). That's the real itch.
 - Smaller, embassy-native, no TAIT/ITIAT router machinery.
 - **Flat handler ≈ flat stack frame.** nanofish's API is one `match` on `req.path`,
