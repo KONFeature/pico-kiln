@@ -8,6 +8,7 @@ import {
 	MAX_PERSISTED_FILE_CONTENT_CHARS,
 	shouldDehydrateQuery,
 	skipUnchangedSaves,
+	UNCHANGED_RESAVE_MS,
 } from "./persist";
 
 const KEY = "REACT_QUERY_OFFLINE_CACHE";
@@ -22,7 +23,10 @@ afterEach(() => {
 
 function setup() {
 	const writes = vi.spyOn(Storage.prototype, "setItem");
-	const queryClient = new QueryClient();
+	// No GC: a removed query is a legitimate save and would blur the counts.
+	const queryClient = new QueryClient({
+		defaultOptions: { queries: { gcTime: Number.POSITIVE_INFINITY } },
+	});
 	const persister = skipUnchangedSaves(
 		createAsyncStoragePersister({ storage: localStorageStorage }),
 	);
@@ -90,6 +94,25 @@ describe("skipUnchangedSaves", () => {
 		queryClient.setQueryData(["file-content", "profiles", "b.json"], "{}");
 		await vi.advanceTimersByTimeAsync(1100);
 		expect(writes.mock.calls.length).toBeGreaterThan(afterFile);
+		unsubscribe();
+	});
+
+	it("re-saves an unchanged cache once a day to keep maxAge fresh", async () => {
+		const { writes, queryClient, unsubscribe } = setup();
+		await vi.advanceTimersByTimeAsync(0);
+		queryClient.setQueryData(["files", "profiles"], { files: ["a"] });
+		await vi.advanceTimersByTimeAsync(1100);
+		const afterFile = writes.mock.calls.length;
+
+		await vi.advanceTimersByTimeAsync(UNCHANGED_RESAVE_MS - 60_000);
+		queryClient.setQueryData(["pico", "status"], { t: 1 });
+		await vi.advanceTimersByTimeAsync(1100);
+		expect(writes.mock.calls.length).toBe(afterFile);
+
+		await vi.advanceTimersByTimeAsync(60_000);
+		queryClient.setQueryData(["pico", "status"], { t: 2 });
+		await vi.advanceTimersByTimeAsync(1100);
+		expect(writes.mock.calls.length).toBe(afterFile + 1);
 		unsubscribe();
 	});
 

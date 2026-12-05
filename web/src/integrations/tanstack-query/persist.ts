@@ -69,17 +69,32 @@ function signature(client: PersistedClient): string {
 }
 
 /**
+ * Re-save an unchanged cache at least this often: each save stamps the
+ * timestamp that `maxAge` (7 days) is checked against on restore, so a cache
+ * that is never rewritten would eventually be discarded.
+ */
+export const UNCHANGED_RESAVE_MS = 1000 * 60 * 60 * 24;
+
+/**
  * Skip saves whose persisted content cannot have changed (same queries, same
  * `dataUpdatedAt`), e.g. the cache event fired by a status poll or a
  * fetch-state flip. Dehydrating is cheap; serialising + writing is not.
  */
-export function skipUnchangedSaves(inner: Persister): Persister {
+export function skipUnchangedSaves(
+	inner: Persister,
+	now: () => number = Date.now,
+): Persister {
 	let lastSignature: string | undefined;
+	let lastSavedAt = 0;
 	return {
 		persistClient: (client) => {
 			const next = signature(client);
-			if (next === lastSignature) return;
+			const t = now();
+			if (next === lastSignature && t - lastSavedAt < UNCHANGED_RESAVE_MS) {
+				return;
+			}
 			lastSignature = next;
+			lastSavedAt = t;
 			return inner.persistClient(client);
 		},
 		restoreClient: () => inner.restoreClient(),
