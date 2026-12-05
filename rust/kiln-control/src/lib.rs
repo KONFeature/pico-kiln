@@ -322,6 +322,44 @@ mod tests {
     }
 
     #[test]
+    fn completing_a_profile_de_energises_the_relay_immediately() {
+        // The SSR duty is latched per cycle; without an explicit force-off the relay
+        // keeps its locked duty for the rest of the 20 s cycle after COMPLETE.
+        let mut c = new_controller();
+        let profile = Profile::new(&[Step::hold(500.0, 30.0)]).unwrap();
+        c.iterate(None, 0, 0);
+        c.iterate(
+            Some(Command::RunProfile {
+                profile: name("x.json"),
+                parsed: profile,
+            }),
+            1_000,
+            1,
+        );
+        // Sensor stuck at 25 C under a 500 C hold => PID saturated at 100 %.
+        let mut now = 1_000u64;
+        let mut completed_at = None;
+        for _ in 0..60 {
+            now += 1_000;
+            c.iterate(None, now, (now / 1000) as i64);
+            for s in 0..10u64 {
+                let on = c.ssr_subtick(now + s * 100).unwrap();
+                if let Some(t) = completed_at {
+                    assert!(
+                        !on || now + s * 100 <= t,
+                        "relay still ON {} ms after COMPLETE",
+                        now + s * 100 - t
+                    );
+                }
+            }
+            if completed_at.is_none() && c.state() == KilnState::Complete {
+                completed_at = Some(now);
+            }
+        }
+        assert!(completed_at.is_some(), "profile must complete");
+    }
+
+    #[test]
     fn scheduled_profile_fires_when_due() {
         let mut c = new_controller();
         let profile = Profile::new(&[Step::hold(100.0, 10_000.0)]).unwrap();

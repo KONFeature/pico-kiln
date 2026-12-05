@@ -215,7 +215,9 @@ where
 
         self.state.ssr_output = ssr_output;
         self.ssr_sched.set_output(ssr_output);
-        if self.state.state == KilnState::Error {
+        // COMPLETE also de-energises now: the duty is LOCKED per cycle, so without
+        // this the relay keeps heating for the rest of the SSR cycle (up to 20 s).
+        if matches!(self.state.state, KilnState::Error | KilnState::Complete) {
             self.ssr_sched.force_off();
             let _ = self.ssr_out.force_off();
         }
