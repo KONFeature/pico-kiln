@@ -30,6 +30,11 @@ bun run tauri:build
 - App Bundle: `src-tauri/target/release/bundle/macos/kiln.app` (~8.8 MB)
 - DMG Installer: `src-tauri/target/release/bundle/dmg/kiln_0.1.0_aarch64.dmg` (~3.7 MB)
 
+The bundle, APK and AAB sizes in this file predate the size-oriented
+`[profile.release]` and the TLS-free reqwest (2026-12). Those cut the macOS
+binary from 17.6 MB to 4.4 MB (`tauri build --no-bundle`), so expect smaller
+artifacts; re-measure before quoting them.
+
 ### Universal Binary (Intel + Apple Silicon)
 
 ```bash

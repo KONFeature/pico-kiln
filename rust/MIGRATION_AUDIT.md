@@ -84,7 +84,7 @@ regardless of parity. Recommend a dedicated follow-up.
 ## 2. The Good (faithful, often test-backed)
 
 - **`kiln-core` is a disciplined port.** PID arithmetic is expression-for-expression identical, including the non-obvious ordering (D before I, conditional anti-windup that predicts saturation from P+I only, then a hard `[out_min/ki, out_max/ki]` clamp) and bumpless `set_gains` (`integral *= old_ki/ki`). `pid.rs` vs `pid.py`.
-- **Golden-replay tests** pin core modules to real-MicroPython traces at 1e-6…1e-9 tolerance: `replay_pid/tuner/profile/rate/state/temp_filter/ssr_schedule/recovery`. This is the strongest evidence in the repo and it passes.
+- **Golden-replay tests** pin core modules to real-MicroPython traces within per-quantity f32 tolerances (1e-6 to 2e-2, 5–10x the measured drift; table in AGENTS.md): `replay_pid/tuner/profile/rate/state/temp_filter/ssr_schedule/recovery`. This is the strongest evidence in the repo and it passes.
 - **Tuner step sequences** match exactly across all four modes (SAFE/STANDARD/THOROUGH/HIGH_TEMP) — every SSR %, target temp (incl. `min(100,max)`/`min(600,max)` clamps), hold time, timeout, plateau flag, step counts 3/6/13/8.
 - **Gain schedule** `g(T)=1+h·(T−T_ambient)`, `h<0`→disable, and the change-threshold gate (`0.01 / 0.0001 / 0.01`, OR-combined, compared vs last-emitted gains) are exact.
 - **State machine** is branch-for-branch faithful: all 5 states + numeric values, every transition guard, the `_update_running` operation order, the recovery-hold band (`>= target − 1.0`), stall detection (ramp-only, `min_rate = desired_rate*0.8`), and even the `desired_rate` status default of `0` (not 100).
