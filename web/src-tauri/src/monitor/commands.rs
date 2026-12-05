@@ -1,8 +1,6 @@
 //! Tauri commands bridging the frontend to the background monitor.
 
-use serde_json::Value;
-
-use super::{HistoryPoint, Monitor, MonitoringStatus};
+use super::{HistoryPoint, KilnSnapshot, Monitor, MonitoringStatus};
 
 /// Set (or clear) the kiln base URL the supervisor polls. Called by the app on
 /// launch and whenever the user changes the kiln address.
@@ -11,17 +9,21 @@ pub fn set_kiln_url(monitor: tauri::State<'_, Monitor>, url: Option<String>) {
     monitor.set_url(url);
 }
 
-/// Latest `/api/status` snapshot the monitor has seen (raw firmware JSON), or
-/// `null` before the first successful poll.
+/// Latest `/api/status` snapshot the monitor has seen (raw firmware JSON under
+/// `status`, plus `stale` / `ageMs`), or `null` before the first successful poll.
 #[tauri::command]
-pub fn get_kiln_status(monitor: tauri::State<'_, Monitor>) -> Option<Value> {
+pub fn get_kiln_status(monitor: tauri::State<'_, Monitor>) -> Option<KilnSnapshot> {
     monitor.snapshot_status()
 }
 
-/// The accumulated rolling temperature history (last 4 hours).
+/// The rolling temperature history (last 4 hours); `limit` keeps only the
+/// newest N samples.
 #[tauri::command]
-pub fn get_kiln_history(monitor: tauri::State<'_, Monitor>) -> Vec<HistoryPoint> {
-    monitor.history()
+pub fn get_kiln_history(
+    monitor: tauri::State<'_, Monitor>,
+    limit: Option<usize>,
+) -> Vec<HistoryPoint> {
+    monitor.history(limit)
 }
 
 /// Monitor health, used to surface the "background monitoring not running"

@@ -13,6 +13,7 @@ import {
 	stopService,
 } from "tauri-plugin-background-service";
 import type { KilnStatus } from "@/lib/pico/types";
+import { type KilnSnapshot, unwrapSnapshot } from "./snapshot";
 
 /** True when running inside the Tauri shell (desktop or mobile). */
 export function isTauri(): boolean {
@@ -34,12 +35,17 @@ export interface KilnHistoryPoint {
 
 /** Native monitor health (drives the "not monitoring" toast). */
 export interface MonitoringStatus {
+	/** Poller alive with a pollable URL (false for none, or an https:// one). */
 	running: boolean;
 	active: boolean;
 	reachable: boolean;
+	/** Several polls failed in a row: the last reading is no longer live. */
+	stale: boolean;
 	url?: string | null;
+	/** Why polling fails, e.g. the https:// notice when `running` is false. */
 	lastError?: string | null;
 	lastOk?: number | null;
+	lastOkAgeMs?: number | null;
 }
 
 // === Commands ===
@@ -49,14 +55,20 @@ export async function setKilnUrl(url: string | null): Promise<void> {
 	await invoke("set_kiln_url", { url: url || null });
 }
 
-/** Latest status snapshot the native monitor holds (null before first poll). */
+/**
+ * Latest status the native monitor holds (null before the first poll). Rejects
+ * with `KilnUnreachableError` once the kiln stopped answering, rather than
+ * handing back a frozen reading as if it were live.
+ */
 export async function getKilnStatus(): Promise<KilnStatus | null> {
-	return invoke<KilnStatus | null>("get_kiln_status");
+	return unwrapSnapshot(await invoke<KilnSnapshot | null>("get_kiln_status"));
 }
 
-/** Accumulated rolling temperature history (last 4h). */
-export async function getKilnHistory(): Promise<KilnHistoryPoint[]> {
-	return invoke<KilnHistoryPoint[]>("get_kiln_history");
+/** Rolling temperature history (last 4h); `limit` = newest N samples only. */
+export async function getKilnHistory(
+	limit?: number,
+): Promise<KilnHistoryPoint[]> {
+	return invoke<KilnHistoryPoint[]>("get_kiln_history", { limit });
 }
 
 /** Native monitor health snapshot. */

@@ -7,8 +7,9 @@ import { TriangleAlert } from "lucide-react";
 import { useEffect } from "react";
 import { usePico } from "@/lib/pico/context";
 import { picoKeys } from "@/lib/pico/hooks";
-import { useMonitoringStatus } from "./hooks";
+import { useMonitoringStatus, useOnResume } from "./hooks";
 import {
+	getKilnStatus,
 	isTauri,
 	onKilnStatus,
 	refreshKiln,
@@ -60,16 +61,42 @@ export function KilnMonitorBridge() {
 		};
 	}, [queryClient]);
 
+	// The native monitor only emits `kiln://status` on a successful poll, so an
+	// outage produces no status event. When it flips to stale, re-read the
+	// snapshot: that rejects (KilnUnreachableError), which puts the query in its
+	// error state and shows the "connection lost" banner over the last reading
+	// instead of leaving a frozen value looking live.
+	const stale = monitoring?.stale ?? false;
+	useEffect(() => {
+		if (stale) {
+			void queryClient.invalidateQueries({ queryKey: picoKeys.status });
+		}
+	}, [stale, queryClient]);
+
+	// Events are not replayed to a webview that was suspended: on resume, pull
+	// the current snapshot once.
+	useOnResume(() => {
+		getKilnStatus()
+			.then((status) => {
+				if (status) queryClient.setQueryData(picoKeys.status, status);
+			})
+			.catch(() => {
+				void queryClient.invalidateQueries({ queryKey: picoKeys.status });
+			});
+	});
+
 	if (!isTauri() || !isConfigured || !monitoring) return null;
 
 	// Surface a problem only: poller not running, or an active firing we can no
 	// longer reach.
 	const notRunning = !monitoring.running;
-	const activeUnreachable = monitoring.active && !monitoring.reachable;
+	const activeUnreachable = monitoring.active && monitoring.stale;
 	if (!notRunning && !activeUnreachable) return null;
 
+	// `lastError` carries the specific reason when there is one (e.g. https://
+	// kiln addresses, which the native poller has no TLS for).
 	const message = notRunning
-		? "Background monitoring is not running."
+		? (monitoring.lastError ?? "Background monitoring is not running.")
 		: "Lost connection to the kiln while firing.";
 
 	return (
