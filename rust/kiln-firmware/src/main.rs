@@ -97,6 +97,9 @@ fn main() -> ! {
     // the outset. The wall clock is bound later (in `core0_main`, once it exists);
     // until then lines carry an uptime timestamp.
     kiln_app::logging::init(config.log_level, config.log_to_flash);
+    // Random start for this boot's /api/logs sequence, so a web client that polled
+    // the previous boot resets its text instead of appending (< 2^48: exact in JS).
+    kiln_app::logging::offset_log_seq(embassy_rp::clocks::RoscRng.next_u64() >> 16);
 
     // First lines on the wire: what config actually took effect. These queue in the
     // log channel until Core 0 starts the drain task, then surface in /api/logs.

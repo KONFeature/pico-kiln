@@ -5,11 +5,11 @@
 //! Every byte also gets a monotonic sequence number (the count of bytes ever
 //! pushed), so a poller can ask for only what is new: `window_since` picks the
 //! whole lines after a sequence the client already holds and `copy_window` reads
-//! them out. Sequences are `u64` and start at 0 on every boot, so they never wrap
-//! within a device's life. A sequence above `total` reveals a reboot only while the
-//! new boot has logged less than the client already held: there is no boot id, so
-//! a client whose `since` falls back inside the new `[oldest, total]` gets a normal
-//! window instead of a reset.
+//! them out. Sequences are `u64` and never wrap within a device's life. The
+//! firmware starts each boot's sequence at a random offset ([`Ring::offset_seq`]),
+//! so a `since` held from the previous boot almost never falls inside the new
+//! boot's `[oldest, total]` and gets a reset instead of a mixed-boot append. A ring
+//! that is never offset (host tests, `kiln-sim`) starts at 0.
 
 /// Fixed-capacity byte ring. `N` is the buffer size in bytes.
 pub struct Ring<const N: usize> {
@@ -67,9 +67,17 @@ impl<const N: usize> Ring<N> {
         }
     }
 
-    /// Sequence number of the next byte to be pushed (bytes ever pushed).
+    /// Sequence number of the next byte to be pushed (offset + bytes ever pushed).
     pub fn seq(&self) -> u64 {
         self.total
+    }
+
+    /// Shift every sequence number by `by`. Call once at boot, before any client
+    /// can have read a sequence, with a random value: this ring then shares no
+    /// sequence range with the previous boot's, which is how a client's stale
+    /// `since` is recognised as a reboot. Stored bytes and windows are unchanged.
+    pub fn offset_seq(&mut self, by: u64) {
+        self.total += by;
     }
 
     /// Sequence number of the oldest byte still held.
@@ -343,6 +351,33 @@ mod tests {
         assert_eq!(text, "fresh boot\n");
         assert!(w.reset);
         assert_eq!(w.to, r.seq());
+    }
+
+    #[test]
+    fn stale_since_from_a_previous_boot_resets_once_the_sequence_is_offset() {
+        // Previous boot: the client caught up at a small sequence.
+        let mut prev: Ring<64> = Ring::new();
+        prev.offset_seq(7 << 16);
+        prev.push(b"old boot\n");
+        let held = prev.seq();
+
+        // New boot, already MORE log than `held - offset`: without its own random
+        // offset `held` would land inside this ring's window and the client would
+        // append the new boot's tail to the old text.
+        let mut r: Ring<64> = Ring::new();
+        r.offset_seq(123 << 16);
+        r.push(b"new boot line 1\nnew boot line 2\n");
+        let (text, w) = read(&r, Some(held));
+        assert!(w.reset);
+        assert_eq!(text, "new boot line 1\nnew boot line 2\n");
+
+        // Following the new boot from its own sequence is unaffected by the offset.
+        let caught_up = r.seq();
+        r.push(b"line 3\n");
+        let (text, w) = read(&r, Some(caught_up));
+        assert!(!w.reset);
+        assert_eq!(text, "line 3\n");
+        assert_eq!(w.to, (123 << 16) + 39);
     }
 
     #[test]

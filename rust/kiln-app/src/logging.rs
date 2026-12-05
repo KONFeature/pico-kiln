@@ -264,6 +264,15 @@ pub fn init(level: LogLevel, flash_enabled: bool) {
     log::set_max_level(level_to_filter(level));
 }
 
+/// Start this boot's `/api/logs` byte sequence at `base` ([`kiln_log::Ring::offset_seq`]).
+/// The firmware passes a random value at boot so a client still holding a `since`
+/// from the previous boot gets `X-Log-Reset` instead of the new boot's lines
+/// appended to the old text. Keep `base` below 2^48 so the sequence stays an exact
+/// integer in JavaScript.
+pub fn offset_log_seq(base: u64) {
+    LOG_RING.lock(|r| r.borrow_mut().offset_seq(base));
+}
+
 /// Bind the wall clock once Core 0 has built it (sharpens line timestamps once
 /// NTP syncs). Safe to call from Core 0 after [`init`].
 pub fn set_clock(clock: &'static (dyn Clock + Sync)) {
