@@ -15,6 +15,7 @@
 #   scripts/deploy.sh --no-build  # flash the already-built UF2
 #   scripts/deploy.sh --debug     # release image + stack-debug instrumentation
 #                                 # (boot stack painting + high-water log)
+#   scripts/deploy.sh --verbose-logs  # keep debug!/trace! (see compile.sh)
 
 set -e  # Exit on error
 
@@ -27,9 +28,10 @@ for arg in "$@"; do
         # --debug is the release profile + the stack-debug feature (painting +
         # high-water log), so the artifact still lands in target/.../release/.
         --debug)    PROFILE="release"; COMPILE_ARGS+=(--debug) ;;
+        --verbose-logs) COMPILE_ARGS+=(--verbose-logs) ;;
         --release)  PROFILE="release" ;;
-        -h|--help)  sed -n '2,18p' "$0"; exit 0 ;;
-        *) echo "Unknown option: $arg"; echo "Usage: ./deploy.sh [--no-build] [--debug]"; exit 1 ;;
+        -h|--help)  sed -n '2,19p' "$0"; exit 0 ;;
+        *) echo "Unknown option: $arg"; echo "Usage: ./deploy.sh [--no-build] [--debug] [--verbose-logs]"; exit 1 ;;
     esac
 done
 

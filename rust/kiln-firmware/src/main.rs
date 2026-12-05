@@ -60,6 +60,11 @@ static READY: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 /// MSPLIM guard trip) and jumped +3 KiB mid-run — too thin for the safety-critical
 /// control core. Cost: +8 KiB `.bss`, taken from Core 0's ~60 KiB stack headroom.
 /// See PICOSERVE_RAM.md ("MEASURED — real high-water").
+/// USB-NCM wired interface switch (see the note in `core0_main`). Module-level so
+/// `dhcp_server_task`'s `pool_size` can follow it: with USB off only the SoftAP ever
+/// runs a DHCP server, so the second pool slot would be dead `.bss`.
+pub(crate) const USE_USB_NCM: bool = false;
+
 const CORE1_STACK_BYTES: u32 = 16384;
 static CORE1_STACK: StaticCell<Stack<{ CORE1_STACK_BYTES as usize }>> = StaticCell::new();
 static EXECUTOR1: StaticCell<Executor> = StaticCell::new();
@@ -428,7 +433,6 @@ async fn core0_main(
     // turn USB off so all reclaimed RAM goes to the stack. Flip back to `true` only
     // after confirming the larger `.bss` still clears the serve-poll peak (and
     // restore WEB_TASK_POOL_TOTAL = WEB_TASK_POOL_SIZE + SECONDARY_WEB_WORKERS).
-    const USE_USB_NCM: bool = false;
     if USE_USB_NCM {
         // Comes up whenever the cable is enumerated, serving the same router as WiFi,
         // so config + files + logs are reachable over USB regardless of WiFi/Core 1.

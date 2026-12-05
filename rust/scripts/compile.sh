@@ -14,24 +14,38 @@
 #                                  # opt-level=0 changes the stack frame, so its
 #                                  # high-water number would not reflect the
 #                                  # shipped build (see PICOSERVE_RAM.md).
+#   scripts/compile.sh --verbose-logs  # keep debug!/trace! (drops the default
+#                                  # `release-log-cap`, adds the WLAN firmware
+#                                  # console) so LOG_LEVEL=debug works. Combines
+#                                  # with --debug. ~36 KiB more flash.
 
 set -e  # Exit on error
 
 # Always the release profile; --debug only adds the stack-debug feature on top.
 PROFILE="release"
-FEATURES=""
+STACK_DEBUG=""
+VERBOSE=""
 for arg in "$@"; do
     case "$arg" in
-        --release) FEATURES="" ;;
-        --debug)   FEATURES="stack-debug" ;;
-        -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+        --release) STACK_DEBUG=""; VERBOSE="" ;;
+        --debug)   STACK_DEBUG=1 ;;
+        --verbose-logs) VERBOSE=1 ;;
+        -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
         *)
             echo "Unknown option: $arg"
-            echo "Usage: ./compile.sh [--debug]"
+            echo "Usage: ./compile.sh [--debug] [--verbose-logs]"
             exit 1
             ;;
     esac
 done
+FEATURES="${STACK_DEBUG:+stack-debug}"
+CARGO_FEATURE_ARGS=()
+if [ -n "$VERBOSE" ]; then
+    # --no-default-features drops `release-log-cap`; re-add what we want explicitly.
+    FEATURES="${FEATURES:+$FEATURES,}wifi-firmware-logs"
+    CARGO_FEATURE_ARGS+=(--no-default-features)
+fi
+[ -n "$FEATURES" ] && CARGO_FEATURE_ARGS+=(--features "$FEATURES")
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FW_DIR="$(cd "$SCRIPT_DIR/.." && pwd)/kiln-firmware"
@@ -42,7 +56,7 @@ UF2="$FW_DIR/target/$TARGET/$PROFILE/kiln-firmware.uf2"
 echo "======================================"
 echo "Pico Kiln (Rust) Firmware Compiler"
 echo "======================================"
-echo "Profile: $PROFILE${FEATURES:+ (+features: $FEATURES)}"
+echo "Profile: $PROFILE${FEATURES:+ (+features: $FEATURES)}${VERBOSE:+ (no release-log-cap)}"
 
 # --- prerequisites --------------------------------------------------------
 command -v cargo    >/dev/null 2>&1 || { echo "Error: cargo not found";    exit 1; }
@@ -63,7 +77,7 @@ export CC_thumbv8m_main_none_eabihf="$ARM_GCC"
 # --- build (nightly: kiln-app needs impl-trait-in-assoc-type / TAIT) -------
 echo ""
 echo "Building firmware ($PROFILE${FEATURES:+ +$FEATURES})..."
-( cd "$FW_DIR" && cargo +nightly build --release ${FEATURES:+--features "$FEATURES"} )
+( cd "$FW_DIR" && cargo +nightly build --release "${CARGO_FEATURE_ARGS[@]}" )
 [ -f "$ELF" ] || { echo "Error: ELF not found at $ELF"; exit 1; }
 
 # --- pack UF2 -------------------------------------------------------------

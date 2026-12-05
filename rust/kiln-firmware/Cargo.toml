@@ -17,7 +17,8 @@ kiln-hal = { path = "../kiln-hal" }
 kiln-control = { path = "../kiln-control" }
 kiln-app = { path = "../kiln-app", features = ["embassy"] }
 # `log` facade for the few boot-path diagnostics emitted here (routes to the
-# global logger kiln-app installs → /api/logs ring + flash).
+# global logger kiln-app installs → /api/logs ring + flash). The static level cap
+# is the `release-log-cap` feature below.
 log = "0.4"
 
 # embassy-executor 0.10 renamed the arch selector from `arch-cortex-m` to
@@ -31,7 +32,10 @@ embassy-sync = "0.8"
 embassy-net = { version = "0.9", features = ["tcp", "udp", "dns", "dhcpv4", "medium-ethernet", "proto-ipv4", "log"] }
 embassy-futures = "0.1"
 
-cyw43 = { version = "0.7", features = ["firmware-logs", "log"] }
+# `firmware-logs` (the WLAN chip's console, logged at debug) is opt-in through the
+# `wifi-firmware-logs` feature: with it on, every runner loop does an extra
+# backplane read over PIO-SPI and keeps ~1.3 KiB of buffers.
+cyw43 = { version = "0.7", features = ["log"] }
 cyw43-pio = "0.10"
 
 picoserve = { version = "0.21", features = ["embassy", "log"] }
@@ -88,7 +92,19 @@ leasehund = "0.8"
 # de-energises the SSR before halting (two handlers would collide).
 
 [features]
-default = []
+default = ["release-log-cap"]
+
+# Compile out every debug!/trace! in release images: this crate's AND every dep's
+# (`log` features unify), i.e. embassy-net/rp, cyw43 and picoserve chatter plus
+# their format strings. −33.8 KiB flash (2026-12 report, FP-1). The runtime
+# LOG_LEVEL filter still works for info and above; `LOG_LEVEL=debug` needs an
+# image built without this (scripts/compile.sh --verbose-logs).
+release-log-cap = ["log/release_max_level_info"]
+
+# WLAN firmware console lines (cyw43 `firmware-logs`, emitted at debug level).
+# Only useful in a --verbose-logs image; off by default (−2.5 KiB flash, −0.8 KiB
+# RAM, one fewer SPI read per cyw43 runner loop).
+wifi-firmware-logs = ["cyw43/firmware-logs"]
 
 # Stack diagnostics for the DEBUG image (./scripts/deploy.sh --debug). Adds boot
 # stack painting + a periodic high-water log task (stack.rs). Rides on the release

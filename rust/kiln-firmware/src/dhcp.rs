@@ -16,7 +16,7 @@ use leasehund::DhcpServer;
 /// Serve DHCP forever on `stack`. `gateway` is this device's IP on the link (also
 /// advertised as router *and* DNS — harmless, the UI is reached by IP since there
 /// is no captive portal); leases are handed from `pool_start`..=`pool_end`.
-#[embassy_executor::task(pool_size = 2)]
+#[embassy_executor::task(pool_size = if crate::USE_USB_NCM { 2 } else { 1 })]
 pub async fn dhcp_server_task(
     stack: Stack<'static>,
     gateway: Ipv4Addr,
