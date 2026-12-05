@@ -1,7 +1,7 @@
 // React hooks over the native kiln monitor. No-ops on the plain web build.
 
 import { useEffect, useState } from "react";
-import type { TempSample } from "@/components/routes/control/LiveTempChart";
+import type { TempSample } from "@/components/routes/control/temperature-history";
 import {
 	getKilnHistory,
 	getMonitoringStatus,

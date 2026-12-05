@@ -8,7 +8,14 @@ import {
 	TriangleAlert,
 	WifiOff,
 } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import {
+	lazy,
+	type ReactNode,
+	Suspense,
+	useEffect,
+	useMemo,
+	useState,
+} from "react";
 import { ErrorAlert } from "@/components/ErrorAlert";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -35,7 +42,20 @@ import {
 } from "@/lib/step-utils";
 import { cn, formatDuration } from "@/lib/utils";
 import { HeatOutputGauge } from "./HeatOutputGauge";
-import { LiveTempChart, useTemperatureHistory } from "./LiveTempChart";
+import { useTemperatureHistory } from "./temperature-history";
+
+// Keeps the chart stack (motion, visx) out of the dashboard first load.
+const LiveTempChart = lazy(() =>
+	import("./LiveTempChart").then((m) => ({ default: m.LiveTempChart })),
+);
+
+function LiveTempChartPlaceholder() {
+	return (
+		<div className="flex h-28 items-center justify-center rounded-md bg-muted/30 text-xs text-muted-foreground">
+			Collecting live data…
+		</div>
+	);
+}
 
 interface KilnStatusDisplayProps {
 	status?: KilnStatus;
@@ -320,7 +340,9 @@ export function KilnStatusDisplay({
 
 					{/* Live temp-vs-target trend */}
 					<div className="space-y-2">
-						<LiveTempChart data={tempHistory} />
+						<Suspense fallback={<LiveTempChartPlaceholder />}>
+							<LiveTempChart data={tempHistory} />
+						</Suspense>
 						<div className="flex items-center justify-between px-1">
 							<LastUpdated updatedAt={dataUpdatedAt} stale={Boolean(error)} />
 							<span className="inline-flex items-center gap-3 text-xs text-muted-foreground">
