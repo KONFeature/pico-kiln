@@ -1,13 +1,15 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "enables the default permissions",
+  "description": "Least privilege: the webview only listens to monitor events and starts/stops the foreground service. App commands (set_kiln_url, ...) are not ACL-gated; notifications are posted from Rust, not the webview.",
   "windows": [
     "main"
   ],
   "permissions": [
-    "core:default",
-    "notification:default",
-    "background-service:default"
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "background-service:allow-start",
+    "background-service:allow-stop",
+    "background-service:allow-is-running"
   ]
 }
