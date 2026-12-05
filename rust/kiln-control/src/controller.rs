@@ -33,6 +33,18 @@ use crate::params::ControlParams;
 /// Median-filter capacity (covers `TEMP_MEDIAN_WINDOW` up to 8; default 3).
 const MEDIAN_CAP: usize = 8;
 
+/// Commanded output (percent) at or above which blind running is cut short.
+const BLIND_CUT_OUTPUT_PCT: f32 = 90.0;
+
+/// How long the controller may run on a stale temperature (the filter serving its
+/// last good value through a fault streak) at high commanded output before the
+/// relay is de-energised. The 20 (hot) / 40 (cold) fault budgets inherited from
+/// the Python reference still decide when the loop escalates to ERROR; this only
+/// stops the element heating unobserved for up to 40 s while a noisy thermocouple
+/// is given the benefit of the doubt. Measured from the last good reading, so at
+/// the 1 s tick it fires on the 10th consecutive fault.
+pub const BLIND_CUT_MS: u64 = 10_000;
+
 /// A scheduled profile waiting to start: its filename plus the Core-0-parsed
 /// [`Profile`] (Core 1 never reads the filesystem — see [`Command::RunProfile`]).
 #[derive(Debug, Clone, PartialEq)]
@@ -72,6 +84,12 @@ pub struct Controller<S, O, W> {
     last_status_ms: u64,
     published: bool,
     last_temp_error: KilnError,
+    /// `now_ms` of the last tick that produced a fresh (non-fault) reading.
+    last_fresh_ms: u64,
+    /// Latched once the blind-heating cap fires; cleared by the next fresh reading.
+    /// Latched (not re-evaluated per tick) so the PID wandering around the 90 %
+    /// threshold on a frozen temperature cannot chatter the relay.
+    blind_cut: bool,
 }
 
 impl<S, O, W> Controller<S, O, W>
@@ -110,6 +128,8 @@ where
             last_status_ms: 0,
             published: false,
             last_temp_error: KilnError::SensorNotInitialized,
+            last_fresh_ms: now_ms,
+            blind_cut: false,
             params,
         }
     }
@@ -212,6 +232,7 @@ where
             self.pid.reset();
             0.0
         };
+        let ssr_output = self.limit_blind_output(now_ms, ssr_output);
 
         self.state.ssr_output = ssr_output;
         self.ssr_sched.set_output(ssr_output);
@@ -291,6 +312,8 @@ where
         }
 
         let (ssr_output, continue_tuning) = self.tuner.as_mut().unwrap().update(temp, mono_ms);
+        // The tuner drives fixed high power open-loop, so it needs the cap too.
+        let ssr_output = self.limit_blind_output(now_ms, ssr_output);
         self.state.ssr_output = ssr_output;
         self.state.target_temp = self
             .tuner
@@ -483,6 +506,34 @@ where
                 Err(())
             }
         }
+    }
+
+    /// Blind-heating cap, applied to the commanded output of every tick that got
+    /// a temperature (Running incl. the recovery hold, and Tuning; every other
+    /// state commands 0 already). While the filter is serving a stale value
+    /// (fault streak in progress) and the output is high, de-energise once the
+    /// streak is [`BLIND_CUT_MS`] old, like the other force-off paths (the duty is
+    /// locked per cycle, so zeroing only the request would not stop the relay).
+    /// Returns the output to command. A fresh reading restores normal control; the
+    /// duty then re-latches at the next SSR cycle boundary (≤ `SSR_CYCLE_TIME`).
+    fn limit_blind_output(&mut self, now_ms: u64, output: f32) -> f32 {
+        if self.filter.fault_count() == 0 {
+            self.last_fresh_ms = now_ms;
+            self.blind_cut = false;
+            return output;
+        }
+        if !self.blind_cut
+            && now_ms.saturating_sub(self.last_fresh_ms) >= BLIND_CUT_MS
+            && output >= BLIND_CUT_OUTPUT_PCT
+        {
+            self.blind_cut = true;
+        }
+        if self.blind_cut {
+            self.ssr_sched.force_off();
+            let _ = self.ssr_out.force_off();
+            return 0.0;
+        }
+        output
     }
 
     fn status_due(&self, now_ms: u64) -> bool {

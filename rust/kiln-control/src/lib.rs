@@ -415,4 +415,180 @@ mod tests {
             "sched.json"
         );
     }
+
+    // ---- blind-heating cap (SA-9) ---------------------------------------
+
+    use crate::controller::BLIND_CUT_MS;
+
+    /// Drive `secs` outer ticks (1 s) with the 10 Hz sub-ticks, starting at `*t`.
+    /// Returns (element-on ms, tick index of the first faulted iteration, if any).
+    fn drive(
+        c: &mut Controller<MockSensor, MockSsr, CountingWatchdog>,
+        t: &mut u64,
+        secs: u64,
+    ) -> (u64, Option<u64>) {
+        let mut on_ms = 0;
+        for i in 0..secs {
+            let o = c.iterate(None, *t, (*t / 1000) as i64);
+            if o.faulted {
+                return (on_ms, Some(i + 1));
+            }
+            for k in 1..=10u64 {
+                if c.ssr_subtick(*t + k * 100).unwrap() {
+                    on_ms += 100;
+                }
+            }
+            *t += 1_000;
+        }
+        (on_ms, None)
+    }
+
+    /// A controller running a ramp far above `raw_c` (so the PID saturates at
+    /// 100 %), warmed up for 30 s of good readings.
+    fn running_saturated(raw_c: f32) -> (Controller<MockSensor, MockSsr, CountingWatchdog>, u64) {
+        let mut c = new_controller();
+        c.sensor_mut().set_temp(raw_c);
+        let profile = Profile::new(&[Step::ramp(1_200.0, Some(10_000.0), None)]).unwrap();
+        c.iterate(None, 500, 0);
+        c.iterate(
+            Some(Command::RunProfile {
+                profile: name("p.json"),
+                parsed: profile,
+            }),
+            1_000,
+            1,
+        );
+        let mut t = 1_000;
+        drive(&mut c, &mut t, 30);
+        (c, t)
+    }
+
+    #[test]
+    fn blind_heating_at_full_power_is_cut_after_ten_seconds() {
+        // Cold start budget = 40 faults. Before the cap the element stayed on for
+        // 30 s of the 39 s blind window (bench/fw-safety/02-loop-main.log).
+        let (mut c, mut t) = running_saturated(25.0);
+        c.sensor_mut().set_fault(true);
+        let (on_ms, faulted_at) = drive(&mut c, &mut t, 60);
+        assert!(
+            on_ms <= BLIND_CUT_MS,
+            "element on {on_ms} ms while blind, cap is {BLIND_CUT_MS} ms"
+        );
+        assert!(on_ms >= BLIND_CUT_MS - 1_000, "cap must not fire early: {on_ms} ms");
+        // The cap is not an error: the 40-fault budget still decides ERROR.
+        assert_eq!(faulted_at, Some(40));
+        assert_eq!(c.state(), KilnState::Error);
+    }
+
+    #[test]
+    fn blind_cut_forces_the_pins_off_not_just_the_request() {
+        let (mut c, mut t) = running_saturated(25.0);
+        c.sensor_mut().set_fault(true);
+        let before = c.ssr().force_off_count;
+        drive(&mut c, &mut t, 9); // 9 faults: still within the cap
+        assert_eq!(c.ssr().force_off_count, before);
+        drive(&mut c, &mut t, 2); // 10th fault tick crosses it
+        assert!(c.ssr().force_off_count > before);
+        assert_eq!(c.snapshot(t, 0).ssr_output, 0.0, "status must show the cut");
+        assert_eq!(c.state(), KilnState::Running, "the cap must not raise an error");
+    }
+
+    #[test]
+    fn single_fault_in_a_noisy_stream_does_not_cut_power() {
+        // A fault every 5th tick never builds a streak: output and relay must be
+        // identical to the fault-free run, and the relay is never forced off.
+        let (mut clean, mut tc) = running_saturated(25.0);
+        let (clean_on, _) = drive(&mut clean, &mut tc, 100);
+
+        let (mut noisy, mut tn) = running_saturated(25.0);
+        let before = noisy.ssr().force_off_count;
+        let mut noisy_on = 0;
+        for i in 0..100 {
+            noisy.sensor_mut().set_fault(i % 5 == 0);
+            noisy_on += drive(&mut noisy, &mut tn, 1).0;
+        }
+        assert_eq!(noisy.ssr().force_off_count, before);
+        assert_eq!(noisy_on, clean_on);
+        assert_eq!(noisy.state(), KilnState::Running);
+    }
+
+    #[test]
+    fn nine_second_dropout_never_cuts_and_recovery_restores_heating() {
+        let (mut c, mut t) = running_saturated(25.0);
+        let before = c.ssr().force_off_count;
+        c.sensor_mut().set_fault(true);
+        let (on_ms, faulted) = drive(&mut c, &mut t, 9);
+        assert_eq!((on_ms, faulted), (9_000, None));
+        assert_eq!(c.ssr().force_off_count, before);
+
+        // Ride through a cut, then a good reading: normal control returns (the
+        // duty re-latches at the next SSR cycle boundary, so allow one cycle).
+        let (_, _) = drive(&mut c, &mut t, 5); // faults 10..14: cut
+        assert!(c.ssr().force_off_count > before);
+        c.sensor_mut().set_fault(false);
+        let (on_ms, faulted) = drive(&mut c, &mut t, 45);
+        assert_eq!(faulted, None);
+        assert_eq!(c.state(), KilnState::Running);
+        assert!(on_ms >= 15_000, "heating must resume after a good read: {on_ms} ms");
+        assert!(c.snapshot(t, 0).ssr_output >= 90.0);
+    }
+
+    #[test]
+    fn hot_budget_still_escalates_to_error_on_the_twentieth_fault() {
+        // Hot (>= 100 C seen): 20 faults to ERROR, unchanged by the cap.
+        let (mut c, mut t) = running_saturated(200.0);
+        c.sensor_mut().set_fault(true);
+        let (on_ms, faulted_at) = drive(&mut c, &mut t, 60);
+        assert_eq!(faulted_at, Some(20));
+        assert!(on_ms <= BLIND_CUT_MS);
+        assert_eq!(c.state(), KilnState::Error);
+    }
+
+    #[test]
+    fn blind_cap_ignores_moderate_output() {
+        // Below the 90 % threshold the rule does not apply: hold at 60 C with the
+        // sensor at 59.9 C keeps the PID well under 90 %.
+        let mut c = new_controller();
+        c.sensor_mut().set_temp(59.0);
+        let profile = Profile::new(&[Step::hold(60.0, 3_600.0)]).unwrap();
+        c.iterate(None, 500, 0);
+        c.iterate(
+            Some(Command::RunProfile {
+                profile: name("p.json"),
+                parsed: profile,
+            }),
+            1_000,
+            1,
+        );
+        let mut t = 1_000;
+        drive(&mut c, &mut t, 30);
+        assert!(c.snapshot(t, 0).ssr_output < 90.0);
+        let before = c.ssr().force_off_count;
+        c.sensor_mut().set_fault(true);
+        let (_, faulted) = drive(&mut c, &mut t, 15);
+        assert_eq!(faulted, None);
+        assert_eq!(c.ssr().force_off_count, before);
+    }
+
+    #[test]
+    fn blind_heating_is_cut_during_tuning_too() {
+        // HIGH_TEMP step 0 drives 100 % open-loop on the (stale) temperature.
+        let mut c = new_controller();
+        c.iterate(
+            Some(Command::StartTuning {
+                mode: TuningMode::HighTemp,
+                max_temp: None,
+            }),
+            1_000,
+            1,
+        );
+        let mut t = 2_000;
+        drive(&mut c, &mut t, 30);
+        assert_eq!(c.state(), KilnState::Tuning);
+        c.sensor_mut().set_fault(true);
+        let (on_ms, faulted_at) = drive(&mut c, &mut t, 60);
+        assert!(on_ms <= BLIND_CUT_MS, "tuner heated blind for {on_ms} ms");
+        assert_eq!(faulted_at, Some(40));
+        assert_eq!(c.state(), KilnState::Error);
+    }
 }

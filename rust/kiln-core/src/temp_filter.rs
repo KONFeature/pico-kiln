@@ -110,8 +110,9 @@ impl<const CAP: usize> TempFilter<CAP> {
         self.last_good
     }
 
-    /// Current consecutive-fault count (reset to 0 by a good reading).
-    #[cfg(test)]
+    /// Current consecutive-fault count (reset to 0 by a good reading). Non-zero
+    /// means the filter is serving [`last_good`](Self::last_good) instead of a
+    /// fresh reading; `kiln-control` uses it to cap blind heating.
     pub fn fault_count(&self) -> u32 {
         self.fault_count
     }
