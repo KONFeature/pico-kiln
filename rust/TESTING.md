@@ -81,7 +81,8 @@ kiln/pid.py  ──(tools/gen_pid_golden.py)──►  tests/fixtures/pid_golden
                                    tests/replay_pid.rs replays the SAME
                                    (setpoint, measured, time) inputs through
                                    the Rust `Pid` and asserts every output
-                                   matches within 1e-6.
+                                   matches within its per-quantity
+                                   tolerance (see below).
 ```
 
 - `tools/gen_pid_golden.py` imports the **real** `kiln/pid.py` unchanged (via a
@@ -91,20 +92,32 @@ kiln/pid.py  ──(tools/gen_pid_golden.py)──►  tests/fixtures/pid_golden
   and the conditional-integration **anti-windup** (both freeze directions).
 - The fixture records `output`, `p_term`, `i_term`, `d_term` and the
   `integral_frozen` flag per step, with floats written via Python `repr()` so
-  they round-trip **bit-exactly** through `f64` parsing.
+  they round-trip **bit-exactly** through the test's `f64` parsing.
 - `replay_pid.rs` asserts each of those fields matches and also asserts the
   fixture is *meaningful* (>50 saturated samples, >20 negative-error samples) so
   the test can't silently pass on a flat curve.
 
 The Rust `update()` mirrors the Python expression-for-expression and
-left-to-right, so with identical `f64` inputs the results agree to a few ULP —
-far inside the `1e-6` tolerance.
+left-to-right, but runs in `f32` (time is integer milliseconds), so results
+differ from the reference by f32 rounding, not bit-for-bit.
 
-> **Float note.** The golden data is generated with CPython doubles (`f64`). The
-> Rust port also uses `f64`, so the host test is an exact apples-to-apples
-> check of the *algorithm*. On-device MicroPython may be built single-precision;
-> that's a runtime-precision question, separate from this logic-equivalence
-> proof.
+> **Float note.** The golden data is generated with CPython doubles (`f64`);
+> `kiln-core` is `f32` (commits c62638b, 43d1b01), because the RP2350's M33 FPU is
+> single-precision and f64 is software-emulated. The replay tests therefore use a
+> **per-quantity absolute tolerance**, each ~5-10x the max |Δ| measured against
+> the reference, rounded up to 1/2/5 × 10^k and never below 1e-6:
+>
+> | Test | Quantity | Measured max \|Δ\| | Tolerance |
+> |---|---|---|---|
+> | `replay_pid` | output / p_term / i_term / d_term | 2.8e-3 / 3.7e-4 / 1.7e-6 / 3.3e-3 | 2e-2 / 2e-3 / 1e-5 / 2e-2 |
+> | `replay_rate` | rate 60/120/600 s (°C/h, to ~900) | 1.6e-3 | 1e-2 |
+> | `replay_state` | target (°C) / rate (°C/h, to 1.4e4) | 1.4e-5 / 9.8e-4 | 1e-4 / 1e-2 |
+> | `replay_profile` | duration / progress | 0 / 1e-8 | 1e-6 |
+> | `replay_temp_filter`, `replay_tuner`, `replay_ssr_schedule` | value / ssr % / duty | 0 | 1e-6 |
+>
+> `replay_recovery` compares exactly. To re-measure, temporarily raise the
+> tolerances to 1e30 and print |Δ| per compared quantity, then revert. **Tighten,
+> never loosen**: a failure means the arithmetic order drifted from the reference.
 
 ---
 
@@ -195,9 +208,9 @@ never triggers `kiln/__init__.py` (which imports hardware-only modules).
 | `row N output: rust=… ref=…` assertion | port diverged from `kiln/pid.py`, or fixture stale | re-gen fixture (§7); if still failing, the Rust `update()` no longer mirrors the Python math |
 | `row N integral_frozen` assertion | anti-windup branch differs | compare the `saturated_high/low` logic in `pid.rs` vs `pid.py` |
 
-The tolerance lives at the top of `tests/replay_pid.rs` (`const TOL: f64 =
-1e-6`). It should not need loosening; if it does, that's a signal the arithmetic
-order drifted from the reference.
+The tolerances live at the top of each `tests/replay_*.rs` (e.g. `OUTPUT_TOL`,
+`P_TERM_TOL` in `replay_pid.rs`). They must not be loosened; a failure is a signal
+the arithmetic order drifted from the reference.
 
 ---
 

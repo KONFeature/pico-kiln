@@ -91,8 +91,11 @@ de-energises the kiln.
 
 ### `kiln-core` — the brain (status: 11/11 modules done ✅)
 
-Pure logic, `#![no_std]`, zero deps, time injected as `now: f64` / `now_ms: u64`,
-no strings (errors are typed enums). Already ported and equivalence-tested:
+Pure logic, `#![no_std]`, zero deps, numerics in `f32` with time injected as integer `now_ms` (`u64`/`i64`, no
+soft-float f64 on the M33), no strings (errors are typed enums). The Python
+reference is f64, so the replay tests compare within a per-quantity tolerance
+(measured drift table in `AGENTS.md`, "Equivalence testing"), not bit-for-bit.
+Already ported and equivalence-tested:
 
 | Rust module | Python source | Symbols |
 |-------------|---------------|---------|
@@ -155,6 +158,19 @@ endpoints — never raw peripherals. It therefore needs only the portable embass
 crates (`embassy-time` / `-sync` / `-executor`), **not** `embassy-rp`; the
 concrete peripherals are built in `kiln-firmware` and injected. (This is also
 what lets `kiln-sim` run the real loop — see below.)
+
+**Blind-heating cap (Rust-only policy).** The Python-derived fault budgets in
+`temp_filter` (20 faults when ≥ 100 °C was seen, 40 when cold) keep serving the
+last good reading, so the PID kept driving the element on a stale temperature for
+up to 40 s (measured: 39 s element-on, saturated cold start). Those budgets must
+stay equal to the reference and still decide ERROR, so the cap lives here, not in
+`kiln-core`: once the filter has been serving a stale value for `BLIND_CUT_MS`
+(10 s from the last fresh reading) **and** the commanded output is ≥ 90 %, the
+controller forces the SSR schedule and pins off, latched until the next fresh
+reading (the duty then re-latches at the next SSR cycle boundary). It covers every
+state that commands the relay: Running (including the recovery hold) and Tuning
+(fixed open-loop power; only the ≥ 90 % steps are cut, e.g. HIGH_TEMP step 0).
+Single faults in a noisy stream never reach 10 s, and no ERROR is raised earlier.
 
 | Concern | Python source |
 |---------|---------------|

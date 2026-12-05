@@ -1,8 +1,8 @@
 //! PID controller with conditional-integration anti-windup.
 //!
 //! Direct port of `kiln/pid.py`. The arithmetic is mirrored expression-for-
-//! expression and left-to-right so the `f64` results match the reference
-//! implementation bit-for-bit (validated by `tests/replay_pid.rs`).
+//! expression and left-to-right so the `f32` results track the `f64` reference
+//! implementation to within f32 rounding (validated by `tests/replay_pid.rs`).
 //!
 //! Anti-windup uses conditional integration (Åström & Hägglund): the integral
 //! is frozen when the predicted P+I output is already saturated *in the same
