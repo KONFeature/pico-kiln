@@ -1,6 +1,12 @@
 //! A fixed-capacity byte ring of newline-delimited records — the live-tail
 //! snapshot buffer. Whole records are pushed; on overflow the oldest bytes are
 //! dropped. `snapshot` returns a clean, line-aligned, valid-UTF-8 view.
+//!
+//! Every byte also gets a monotonic sequence number (the count of bytes ever
+//! pushed), so a poller can ask for only what is new: `window_since` picks the
+//! whole lines after a sequence the client already holds and `copy_window` reads
+//! them out. Sequences are `u64` and start at 0 on every boot, so they never wrap
+//! within a device's life and a smaller-than-held sequence means "rebooted".
 
 /// Fixed-capacity byte ring. `N` is the buffer size in bytes.
 pub struct Ring<const N: usize> {
@@ -13,6 +19,23 @@ pub struct Ring<const N: usize> {
     /// from `len == N`: a buffer filled exactly to capacity without overflow is
     /// NOT wrapped, and all its bytes are whole records.
     wrapped: bool,
+    /// Bytes ever pushed — the sequence number of the NEXT byte. Never reset, so
+    /// `total - len` is the sequence of the oldest byte still held.
+    total: u64,
+}
+
+/// A line-aligned slice of the ring, addressed by sequence number: `[from, to)`.
+/// Planned under one short lock by [`Ring::window_since`] (so the response
+/// headers can carry `to` before any body byte is produced) and read out later
+/// by [`Ring::copy_window`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Window {
+    pub from: u64,
+    pub to: u64,
+    /// The caller supplied a `since` the ring cannot honour (older than its
+    /// oldest byte, or beyond what was ever written — the device rebooted), so the
+    /// window is the full snapshot and the client must REPLACE its text.
+    pub reset: bool,
 }
 
 impl<const N: usize> Ring<N> {
@@ -22,12 +45,106 @@ impl<const N: usize> Ring<N> {
             start: 0,
             len: 0,
             wrapped: false,
+            total: 0,
         }
+    }
+
+    /// Sequence number of the next byte to be pushed (bytes ever pushed).
+    pub fn seq(&self) -> u64 {
+        self.total
+    }
+
+    /// Sequence number of the oldest byte still held.
+    fn oldest_seq(&self) -> u64 {
+        self.total - self.len as u64
+    }
+
+    /// The byte with sequence `seq`; caller guarantees `oldest <= seq < total`.
+    fn at(&self, seq: u64) -> u8 {
+        self.buf[(self.start + (seq - self.oldest_seq()) as usize) % N]
+    }
+
+    /// Sequence just past the first `\n` in `[from, total)`, or `total` when there
+    /// is none: the start of the first record that begins at or after `from`.
+    fn next_line_start(&self, from: u64) -> u64 {
+        let mut s = from;
+        while s < self.total {
+            if self.at(s) == b'\n' {
+                return s + 1;
+            }
+            s += 1;
+        }
+        self.total
+    }
+
+    /// Plan the reply to "give me what is new since sequence `since`".
+    ///
+    /// `None` or an unusable `since` (see [`Window::reset`]) plans the full
+    /// snapshot; a usable one plans only the whole lines written after it. `to` is
+    /// the end of the last whole line, so a record still being written (or a
+    /// record longer than the ring) is never half-sent, and handing `to` back as
+    /// the next `since` never skips or repeats a byte.
+    pub fn window_since(&self, since: Option<u64>) -> Window {
+        let oldest = self.oldest_seq();
+        let usable = matches!(since, Some(s) if s >= oldest && s <= self.total);
+        let mut from = if usable { since.unwrap_or(oldest) } else { oldest };
+        // Is `from` the first byte of a record? A sequence we handed out always is,
+        // and `oldest` counts as one for a usable `since` (the client's sequence
+        // reached it from a boundary). The full snapshot starts at `oldest`, which
+        // after a wrap is usually mid-record, so there the partial lead is dropped.
+        let on_boundary = if usable {
+            from == oldest || self.at(from - 1) == b'\n'
+        } else {
+            !self.wrapped
+        };
+        if !on_boundary {
+            from = self.next_line_start(from);
+        }
+        // Back `to` off the trailing partial record, if any.
+        let mut to = self.total;
+        while to > from && self.at(to - 1) != b'\n' {
+            to -= 1;
+        }
+        Window {
+            from,
+            to,
+            reset: since.is_some() && !usable,
+        }
+    }
+
+    /// Copy the bytes of `w` into `out` and return the count.
+    ///
+    /// The ring can advance between planning and copying; if it overwrote the
+    /// head of the window, the copy starts at the first surviving whole line (the
+    /// client misses those few lines rather than receiving half of one). When `out`
+    /// is too small only the EARLIEST whole lines that fit are copied, like
+    /// [`snapshot`](Self::snapshot).
+    pub fn copy_window(&self, w: &Window, out: &mut [u8]) -> usize {
+        let oldest = self.oldest_seq();
+        let to = w.to.min(self.total);
+        let from = if w.from < oldest {
+            self.next_line_start(oldest)
+        } else {
+            w.from
+        };
+        if to <= from {
+            return 0;
+        }
+        let mut n = ((to - from) as usize).min(out.len());
+        for (i, slot) in out[..n].iter_mut().enumerate() {
+            *slot = self.at(from + i as u64);
+        }
+        if n < (to - from) as usize {
+            // Truncated by `out`: end on the last newline that fit.
+            n = out[..n].iter().rposition(|&b| b == b'\n').map_or(0, |p| p + 1);
+        }
+        n
     }
 
     /// Append `bytes`, dropping oldest bytes if it would overflow. A record
     /// longer than `N` keeps only its last `N` bytes.
     pub fn push(&mut self, bytes: &[u8]) {
+        self.total += bytes.len() as u64;
         for &b in bytes {
             let pos = (self.start + self.len) % N;
             self.buf[pos] = b;
@@ -134,6 +251,181 @@ mod tests {
         let mut out = [0u8; 8];
         let n = r.snapshot(&mut out);
         assert_eq!(n, 0);
+    }
+
+    // --- sequence / incremental window -------------------------------------
+
+    /// Read the window planned for `since` as text.
+    fn read<const N: usize>(r: &Ring<N>, since: Option<u64>) -> (std::string::String, Window) {
+        let w = r.window_since(since);
+        let mut out = [0u8; 64];
+        let n = r.copy_window(&w, &mut out);
+        (std::string::String::from_utf8(out[..n].to_vec()).unwrap(), w)
+    }
+
+    #[test]
+    fn seq_counts_every_byte_pushed_across_wraps() {
+        let mut r: Ring<8> = Ring::new();
+        assert_eq!(r.seq(), 0);
+        r.push(b"abc\n");
+        assert_eq!(r.seq(), 4);
+        r.push(b"defg\nhij\n"); // wraps the 8-byte ring
+        assert_eq!(r.seq(), 13);
+        r.push(b"0123456789abcdef\n"); // a record longer than the ring
+        assert_eq!(r.seq(), 30);
+    }
+
+    #[test]
+    fn since_none_matches_snapshot() {
+        // The incremental path with no `since` must be the old full snapshot, for
+        // every fill level including exact-capacity and wrapped.
+        for pushes in 0..9 {
+            let mut r: Ring<24> = Ring::new();
+            for i in 0..pushes {
+                r.push(std::format!("line{}\n", i * 7).as_bytes());
+            }
+            let mut snap = [0u8; 24];
+            let n = r.snapshot(&mut snap);
+            let (text, w) = read(&r, None);
+            assert_eq!(text.as_bytes(), &snap[..n], "pushes={pushes}");
+            assert!(!w.reset, "no `since` is a first fetch, not a reset");
+        }
+    }
+
+    #[test]
+    fn since_returns_only_new_whole_lines() {
+        let mut r: Ring<64> = Ring::new();
+        r.push(b"one\ntwo\n");
+        let (full, w) = read(&r, None);
+        assert_eq!(full, "one\ntwo\n");
+        assert_eq!(w.to, r.seq());
+        r.push(b"three\n");
+        let (new, w2) = read(&r, Some(w.to));
+        assert_eq!(new, "three\n");
+        assert!(!w2.reset);
+        assert_eq!(w2.to, r.seq());
+    }
+
+    #[test]
+    fn since_equal_to_seq_is_empty_and_stable() {
+        let mut r: Ring<64> = Ring::new();
+        r.push(b"one\n");
+        let (text, w) = read(&r, Some(r.seq()));
+        assert_eq!(text, "");
+        assert_eq!((w.from, w.to, w.reset), (4, 4, false));
+    }
+
+    #[test]
+    fn since_beyond_seq_means_reboot_and_resets() {
+        let mut r: Ring<64> = Ring::new();
+        r.push(b"fresh boot\n");
+        let (text, w) = read(&r, Some(5_000));
+        assert_eq!(text, "fresh boot\n");
+        assert!(w.reset);
+        assert_eq!(w.to, r.seq());
+    }
+
+    #[test]
+    fn since_older_than_oldest_byte_resets_to_full_snapshot() {
+        let mut r: Ring<16> = Ring::new();
+        r.push(b"aaaa\nbbbb\n");
+        let held = r.seq(); // the client is caught up here
+        // 3 more records overwrite everything the client could resume from.
+        r.push(b"cccc\ndddd\neeee\n");
+        let (text, w) = read(&r, Some(held - 5));
+        assert!(w.reset);
+        assert_eq!(text, "cccc\ndddd\neeee\n");
+    }
+
+    #[test]
+    fn since_exactly_at_oldest_after_wrap_is_not_a_reset() {
+        // The client's sequence is a record boundary; once the ring has wrapped
+        // until that boundary is the oldest byte, nothing was lost.
+        let mut r: Ring<15> = Ring::new();
+        r.push(b"aaaa\n");
+        let held = r.seq();
+        r.push(b"bbbb\ncccc\ndddd\n"); // total 20, len 15 -> oldest == 5 == held
+        assert_eq!(r.oldest_seq(), held);
+        let (text, w) = read(&r, Some(held));
+        assert!(!w.reset);
+        assert_eq!(text, "bbbb\ncccc\ndddd\n");
+    }
+
+    #[test]
+    fn full_snapshot_after_wrap_drops_the_partial_leading_record() {
+        let mut r: Ring<16> = Ring::new();
+        r.push(b"aaaa\nbbbb\ncccc\ndddd\n"); // oldest byte is mid-"aaaa"/"bbbb"
+        let (text, w) = read(&r, None);
+        assert_eq!(text, "bbbb\ncccc\ndddd\n");
+        assert_eq!(w.from, 5);
+    }
+
+    #[test]
+    fn mid_record_since_realigns_to_the_next_line() {
+        // A sequence that is not a boundary must not emit half a line.
+        let mut r: Ring<64> = Ring::new();
+        r.push(b"alpha\nbeta\ngamma\n");
+        let (text, w) = read(&r, Some(8)); // inside "beta"
+        assert_eq!(text, "gamma\n");
+        assert!(!w.reset);
+    }
+
+    #[test]
+    fn trailing_partial_record_is_held_back_until_complete() {
+        let mut r: Ring<64> = Ring::new();
+        r.push(b"done\npart");
+        let (text, w) = read(&r, None);
+        assert_eq!(text, "done\n");
+        assert_eq!(w.to, 5, "seq stops at the last whole line");
+        r.push(b"ial\n");
+        let (text, w2) = read(&r, Some(w.to));
+        assert_eq!(text, "partial\n");
+        assert_eq!(w2.to, r.seq());
+    }
+
+    #[test]
+    fn record_longer_than_ring_yields_empty_window() {
+        let mut r: Ring<8> = Ring::new();
+        r.push(b"abcdefghijkl"); // no newline, wraps
+        let (text, w) = read(&r, None);
+        assert_eq!(text, "");
+        assert!(w.to >= w.from);
+    }
+
+    #[test]
+    fn window_overwritten_between_plan_and_copy_starts_on_a_line() {
+        let mut r: Ring<16> = Ring::new();
+        r.push(b"aaaa\nbbbb\ncccc\n");
+        let w = r.window_since(None); // plan: everything
+        r.push(b"dddd\n"); // ring advances before the body is read
+        let mut out = [0u8; 16];
+        let n = r.copy_window(&w, &mut out);
+        // `aaaa` is gone and `bbbb` is partly overwritten: only whole lines remain,
+        // and nothing past the planned `to` leaks in.
+        let s = core::str::from_utf8(&out[..n]).unwrap();
+        assert!(s == "cccc\n" || s == "bbbb\ncccc\n", "got {s:?}");
+    }
+
+    #[test]
+    fn follower_reassembles_the_stream_without_gaps_or_repeats() {
+        // Poll between uneven bursts; as long as the follower is never lapped, the
+        // concatenation of replies is exactly the stream pushed.
+        let mut r: Ring<48> = Ring::new();
+        let mut all = std::string::String::new();
+        let mut got = std::string::String::new();
+        let mut since: Option<u64> = None;
+        for burst in 0..40u32 {
+            for k in 0..(burst % 3) {
+                let line = std::format!("b{burst}l{k}\n");
+                all.push_str(&line);
+                r.push(line.as_bytes());
+            }
+            let (text, w) = read(&r, since);
+            assert!(!w.reset || since.is_none());
+            got.push_str(&text);
+            since = Some(w.to);
+        }
+        assert_eq!(got, all);
     }
 
     #[test]
