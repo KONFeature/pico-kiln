@@ -1,0 +1,6 @@
+[package]
+name = "ringbench"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+kiln-log = { path = "/Users/quentin/Workspace/Perso/worktrees/pico-kiln/pi-worktree-5de522d0-4e65-4b28-92b6-939bee6a7c5d-s0-0/rust/kiln-log" }

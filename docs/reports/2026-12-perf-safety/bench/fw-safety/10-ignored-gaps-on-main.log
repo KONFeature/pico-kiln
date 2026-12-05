@@ -1,0 +1,31 @@
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 83 filtered out; finished in 0.00s
+test sa_get_config_leaks_wifi_password ... 
+GET /api/config body contains the WiFi password in clear
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+test sa_config_max_temp_above_sensor_range_rejected ... 
+MAX_TEMP=inf accepted
+test sa_config_ssr_cycle_and_gains ... 
+SSR_CYCLE_TIME=0 accepted
+test sa_config_ssr_pin_unknown_silently_falls_back ... 
+thread 'sa_config_ssr_pin_unknown_silently_falls_back' (54337896) panicked at kiln-app/tests/sa_input.rs:39:5:
+SSR_PIN=99 accepted
+test sa_config_thermocouple_offset_bounds ... 
+offset -500 C accepted (kiln over-fires by 500 C)
+test sa_config_watchdog_bounds ... 
+WATCHDOG_TIMEOUT=0 accepted
+test sa_profile_nonfinite_or_absurd_rejected ... 
+accepted: {"name":"x","steps":[{"type":"ramp","target_temp":1e999,"desired_rate":100}]}
+    sa_config_ssr_pin_unknown_silently_falls_back
+test result: FAILED. 0 passed; 6 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+test sa_hold_with_detached_tc_must_trip_within_30_min ... hold/detached: state=Running element_on=7180 s
+assertion `left == right` failed: element on 7180 s with no temperature response
+test sa_run_profile_must_not_clear_error_without_clear_error ... 
+thread 'sa_run_profile_must_not_clear_error_without_clear_error' (54337948) panicked at kiln-control/tests/sa_loop.rs:140:5:
+assertion `left == right` failed: RunProfile silently cleared the ERROR
+    sa_run_profile_must_not_clear_error_without_clear_error
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.01s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+test sa_stuck_low_miso_must_be_a_fault_not_zero_celsius ... 
+dead bus (all zeros): has_fault=false, temperature=0 C -> treated as a healthy cold kiln
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s

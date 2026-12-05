@@ -1,0 +1,4 @@
+[build]
+target = "thumbv8m.main-none-eabihf"
+[target.thumbv8m.main-none-eabihf]
+rustflags = ["-C","link-arg=-T/tmp/pico-kiln-2026-12/fw-loop/m33bench/link.ld","-C","link-arg=--nmagic"]

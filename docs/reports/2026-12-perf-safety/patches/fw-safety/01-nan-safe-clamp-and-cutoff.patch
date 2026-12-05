@@ -1,0 +1,100 @@
+diff --git a/rust/kiln-core/src/pid.rs b/rust/kiln-core/src/pid.rs
+index 44bf76b..e10de0b 100644
+--- a/rust/kiln-core/src/pid.rs
++++ b/rust/kiln-core/src/pid.rs
+@@ -16,6 +16,11 @@
+ /// libm-free for `no_std`.
+ #[inline]
+ fn clamp(x: f32, lo: f32, hi: f32) -> f32 {
++    // NaN fails every comparison below and would fall through to `hi` (full
++    // power). Fail safe: a non-number is "no heat".
++    if x.is_nan() {
++        return lo;
++    }
+     let m = if x < hi { x } else { hi }; // min(x, hi)
+     if m > lo {
+         m
+diff --git a/rust/kiln-core/src/state.rs b/rust/kiln-core/src/state.rs
+index 9f448e8..6d9c7fe 100644
+--- a/rust/kiln-core/src/state.rs
++++ b/rust/kiln-core/src/state.rs
+@@ -318,7 +318,10 @@ impl KilnController {
+     pub fn update(&mut self, current_temp: f32, now_ms: i64) -> f32 {
+         self.current_temp = current_temp;
+ 
+-        if current_temp > self.cfg.max_temp {
++        // Written as the negated "within limit" so NaN (current_temp or max_temp)
++        // trips the cutoff instead of silently disabling it.
++        #[allow(clippy::neg_cmp_op_on_partial_ord)]
++        if !(current_temp <= self.cfg.max_temp) {
+             self.set_error(KilnError::MaxTempExceeded {
+                 temp: current_temp,
+                 max: self.cfg.max_temp,
+diff --git a/rust/kiln-core/src/temp_filter.rs b/rust/kiln-core/src/temp_filter.rs
+index 0b148f5..5e4aa83 100644
+--- a/rust/kiln-core/src/temp_filter.rs
++++ b/rust/kiln-core/src/temp_filter.rs
+@@ -81,6 +81,9 @@ impl<const CAP: usize> TempFilter<CAP> {
+         }
+ 
+         let temp = raw + self.offset;
++        if !temp.is_finite() {
++            return self.fault(); // offset overflow / NaN: never feed it to the PID
++        }
+         self.push_sample(temp);
+         let filtered = self.median();
+ 
+diff --git a/rust/kiln-core/tests/sa_nan.rs b/rust/kiln-core/tests/sa_nan.rs
+new file mode 100644
+index 0000000..42d426c
+--- /dev/null
++++ b/rust/kiln-core/tests/sa_nan.rs
+@@ -0,0 +1,48 @@
++//! SA (safety audit): NaN / non-finite propagation through the PID clamp and the
++//! over-temperature cutoff. Each test states the SAFE behaviour; a failure is a gap.
++use kiln_core::pid::Pid;
++use kiln_core::state::{ControllerConfig, KilnController, KilnState};
++
++fn pid() -> Pid {
++    Pid::new(25.0, 0.14, 160.0, 0.0, 100.0)
++}
++
++#[test]
++fn sa_pid_nan_setpoint_must_not_command_full_power() {
++    let mut p = pid();
++    let out = p.update(f32::NAN, 25.0, 1_000);
++    assert!(out.is_finite() && out <= 0.0, "NaN setpoint -> output {out} (want 0)");
++}
++
++#[test]
++fn sa_pid_nan_measurement_must_not_command_full_power() {
++    let mut p = pid();
++    let out = p.update(100.0, f32::NAN, 1_000);
++    assert!(out.is_finite() && out <= 0.0, "NaN measurement -> output {out} (want 0)");
++}
++
++#[test]
++fn sa_pid_inf_gain_times_zero_error_is_nan_full_power() {
++    // kp = +inf (e.g. config "PID_KP_BASE": 1e999) with error exactly 0.
++    let mut p = Pid::new(f32::INFINITY, 0.0, 0.0, 0.0, 100.0);
++    let out = p.update(100.0, 100.0, 1_000);
++    assert!(out.is_finite() && out <= 0.0, "inf*0 -> output {out} (want 0)");
++}
++
++#[test]
++fn sa_nan_max_temp_must_not_disable_cutoff() {
++    let cfg = ControllerConfig { max_temp: f32::NAN, ..ControllerConfig::default() };
++    let mut k = KilnController::new(cfg);
++    k.update(1450.0, 1_000);
++    assert_eq!(k.state, KilnState::Error, "NaN MAX_TEMP: 1450 C did not trip the cutoff");
++}
++
++#[test]
++fn sa_neg_inf_filtered_temp_blind_heat() {
++    // THERMOCOUPLE_OFFSET = -1e999 makes every reading -inf: cutoff can never trip
++    // and the PID sees an infinite error.
++    use kiln_core::temp_filter::TempFilter;
++    let mut f = TempFilter::<8>::new(f32::NEG_INFINITY, 3);
++    let t = f.push_reading(100.0);
++    assert!(t.is_err() || t.unwrap().is_finite(), "filter returned {:?}", t);
++}

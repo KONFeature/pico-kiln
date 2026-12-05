@@ -1,0 +1,38 @@
+== 1. Cost of one mount + trivial read-only ops (populated FS: 6 profiles, 6 logs, 4 diag) ==
+mount+unmount only                           erases=  0 progs=  0 (    0 B) reads=  99 ( 25344 B)  stall~   1.3 ms typ /      1 ms worst
+size() (mount+stat)                          erases=  0 progs=  0 (    0 B) reads= 135 ( 34560 B)  stall~   1.7 ms typ /      2 ms worst
+read_chunk(1 KiB @50 KB) mount+open+seek+read erases=  0 progs=  0 (    0 B) reads= 138 ( 35328 B)  stall~   1.8 ms typ /      2 ms worst
+read_chunk(1 KiB @0)                         erases=  0 progs=  0 (    0 B) reads= 137 ( 35072 B)  stall~   1.8 ms typ /      2 ms worst
+available_bytes() (lfs_fs_size traverse)     erases=  0 progs=  0 (    0 B) reads= 337 ( 86272 B)  stall~   4.3 ms typ /      4 ms worst
+for_each(logs) 6 entries                     erases=  0 progs=  0 (    0 B) reads= 206 ( 52736 B)  stall~   2.6 ms typ /      3 ms worst
+download 100 KB log as 98 x 1 KiB chunks     erases=  0 progs=  0 (    0 B) reads=13626 (3488256 B)  stall~ 174.4 ms typ /    174 ms worst
+
+== 2. CSV flush pattern during a firing (header, then periodic append of rows + diag lines, ONE mount) ==
+  one steady flush (120 s flush (today), 4 rows/flush) erases=  2 progs= 27 ( 6912 B) reads= 430 (110080 B)  stall~ 106.3 ms typ /    887 ms worst
+120 s flush (today), 4 rows/flush: 12 h firing = 360 flushes: erases=880 progs=8688 (2224128 B)
+  [120 s flush (today), 4 rows/flush] total erases=880, blocks touched=192/384, max erases on one block=49
+  one steady flush (30 s flush (1 row per logging tick)) erases=  2 progs= 15 ( 3840 B) reads= 409 (104704 B)  stall~ 101.2 ms typ /    850 ms worst
+30 s flush (1 row per logging tick): 12 h firing = 1440 flushes: erases=3156 progs=28937 (7407872 B)
+  [30 s flush (1 row per logging tick)] total erases=3156, blocks touched=203/384, max erases on one block=146
+  one steady flush (10 s flush)              erases=  2 progs= 11 ( 2816 B) reads= 401 (102656 B)  stall~  99.5 ms typ /    838 ms worst
+10 s flush: 12 h firing = 4320 flushes: erases=9369 progs=85152 (21798912 B)
+  [10 s flush] total erases=9369, blocks touched=203/384, max erases on one block=331
+
+== 3. Upload to flash: 8 KiB accumulator flushes to upload.tmp then rename (profile 2 KB / 100 KB / 500 KB) ==
+upload 2000 B total (8 KiB flushes)          erases=  1 progs= 12 ( 3072 B) reads= 513 (131328 B)  stall~  56.4 ms typ /    443 ms worst
+   worst single 8 KiB flush window           erases=  1 progs=  9 ( 2304 B) reads= 229 ( 58624 B)  stall~  51.5 ms typ /    430 ms worst
+   final rename window                       erases=  0 progs=  2 (  512 B) reads= 195 ( 49920 B)  stall~   3.3 ms typ /      8 ms worst
+upload 100000 B total (8 KiB flushes)        erases= 38 progs=420 (107520 B) reads=4346 (1112576 B)  stall~1933.6 ms typ /  16516 ms worst
+   worst single 8 KiB flush window           erases=  4 progs= 34 ( 8704 B) reads= 735 (188160 B)  stall~ 203.0 ms typ /   1711 ms worst
+   final rename window                       erases=  0 progs=  2 (  512 B) reads= 158 ( 40448 B)  stall~   2.8 ms typ /      8 ms worst
+upload 500000 B total (8 KiB flushes)        erases=188 progs=2170 (555520 B) reads=21558 (5518848 B)  stall~9603.9 ms typ /  81986 ms worst
+   worst single 8 KiB flush window           erases=  4 progs= 34 ( 8704 B) reads= 735 (188160 B)  stall~ 203.0 ms typ /   1711 ms worst
+   final rename window                       erases=  0 progs=  2 (  512 B) reads= 172 ( 44032 B)  stall~   3.0 ms typ /      8 ms worst
+
+== 4. active_run pointer / config write (tmp + rename) ==
+write_active_run                             erases=  0 progs=  3 (  768 B) reads= 177 ( 45312 B)  stall~   3.5 ms typ /     11 ms worst
+write_config (1000 B)                        erases=  1 progs=  7 ( 1792 B) reads= 489 (125184 B)  stall~  54.1 ms typ /    427 ms worst
+clear_active_run                             erases=  0 progs=  1 (  256 B) reads= 134 ( 34304 B)  stall~   2.1 ms typ /      5 ms worst
+
+== 5. prune: remove_batch of 3 oldest 100 KB logs (one window) ==
+remove 3 x 100 KB files                      erases=  0 progs=  3 (  768 B) reads= 257 ( 65792 B)  stall~   4.5 ms typ /     12 ms worst

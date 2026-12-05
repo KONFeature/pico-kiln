@@ -1,0 +1,30 @@
+   Compiling kiln-hal v0.1.0 (/Users/quentin/Workspace/Perso/worktrees/pico-kiln/pi-worktree-39eead74-6d18-4e1b-b047-d9818ae64a56-s0-0/rust/kiln-hal)
+   Compiling kiln-core v0.1.0 (/Users/quentin/Workspace/Perso/worktrees/pico-kiln/pi-worktree-39eead74-6d18-4e1b-b047-d9818ae64a56-s0-0/rust/kiln-core)
+   Compiling kiln-control v0.1.0 (/Users/quentin/Workspace/Perso/worktrees/pico-kiln/pi-worktree-39eead74-6d18-4e1b-b047-d9818ae64a56-s0-0/rust/kiln-control)
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 0.72s
+     Running tests/sa_loop.rs (target/debug/build/kiln-control/8b3f852bf070ff4d/out/sa_loop-8b3f852bf070ff4d)
+
+running 3 tests
+test sa_hold_with_detached_tc_must_trip_within_30_min ... hold/detached: state=Error element_on=881 s
+ok
+test sa_ramp_with_detached_tc_trip_latency ... ramp/detached: state=Error element_on=654 s
+
+thread 'sa_ramp_with_detached_tc_trip_latency' (54175820) panicked at kiln-control/tests/sa_loop.rs:56:5:
+stall detector took 654 s of element-on time
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+test sa_sensor_fault_budget_element_on_time ... sensor-fault budget: 39 s of blind control, element on 30 s
+
+thread 'sa_sensor_fault_budget_element_on_time' (54175821) panicked at kiln-control/tests/sa_loop.rs:79:5:
+kept heating blind for 39 s
+FAILED
+
+failures:
+
+failures:
+    sa_ramp_with_detached_tc_trip_latency
+    sa_sensor_fault_budget_element_on_time
+
+test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p kiln-control --test sa_loop`

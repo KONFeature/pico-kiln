@@ -1,0 +1,6 @@
+runtime-library calls per tick (avg over 10 ticks):
+    2.6 x _RNvNtCs1MmmgZk3hvu_17compiler_builtins3mem6memcpy
+    1.6 x __aeabi_memcpy8
+    1.0 x __aeabi_memcpy4
+    1.0 x __aeabi_l2f
+    1.0 x __aeabi_ul2f

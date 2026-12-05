@@ -1,0 +1,17 @@
+== am01-streamjson
+ 717872	      0	 144456	 862328	  d2878	target/thumbv8m.main-none-eabihf/release/kiln-firmware
+awk: calling undefined function strtonum
+ input record number 1, file 
+ source line number 1
+  frame  49408 B  Router::handle_request
+  frame  33024 B  Either<call_method_handler>
+  frame  27520 B  <kiln_app::server::web::ApiResponse as picoserve::response::IntoResponse>::write_to::<&mut
+  frame  26880 B  handler[logs_snapshot]
+  frame  14976 B  handler[file_get]
+  frame  14720 B  handler[files_list]
+  frame  14592 B  handler[page_index]
+  frame  14592 B  handler[status_json]
+  frame  14592 B  handler[scheduled_json]
+  frame  14592 B  handler[config_get]
+  frame  14528 B  handler[cors_preflight_dir]
+  frame  14528 B  handler[page_tuning]

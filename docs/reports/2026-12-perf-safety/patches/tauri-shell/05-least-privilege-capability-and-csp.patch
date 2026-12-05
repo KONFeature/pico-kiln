@@ -1,0 +1,38 @@
+diff --git a/web/src-tauri/capabilities/default.json b/web/src-tauri/capabilities/default.json
+index 1d9d461..344a87c 100644
+--- a/web/src-tauri/capabilities/default.json
++++ b/web/src-tauri/capabilities/default.json
+@@ -1,13 +1,15 @@
+ {
+   "$schema": "../gen/schemas/desktop-schema.json",
+   "identifier": "default",
+-  "description": "enables the default permissions",
++  "description": "Least privilege: the webview only listens to monitor events and starts/stops the foreground service. App commands (set_kiln_url, ...) are not ACL-gated; notifications are posted from Rust, not the webview.",
+   "windows": [
+     "main"
+   ],
+   "permissions": [
+-    "core:default",
+-    "notification:default",
+-    "background-service:default"
++    "core:event:allow-listen",
++    "core:event:allow-unlisten",
++    "background-service:allow-start",
++    "background-service:allow-stop",
++    "background-service:allow-is-running"
+   ]
+ }
+diff --git a/web/src-tauri/tauri.conf.json b/web/src-tauri/tauri.conf.json
+index 983d438..75c2bdd 100644
+--- a/web/src-tauri/tauri.conf.json
++++ b/web/src-tauri/tauri.conf.json
+@@ -32,7 +32,8 @@
+       }
+     ],
+     "security": {
+-      "csp": null
++      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost http: https:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-src 'none'",
++      "devCsp": null
+     }
+   },
+   "bundle": {

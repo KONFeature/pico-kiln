@@ -1,0 +1,9 @@
+    Finished `dev` profile [unoptimized + partial debuginfo] target(s) in 0.26s
+     Running `target/debug/examples/fuzz_am`
+api::json_get_str/f64          300000 inputs  panics=0
+config::parse                  300000 inputs  panics=0
+config::parse_over             300000 inputs  panics=0
+profile_json::parse_profile    300000 inputs  panics=0
+recovery_io::last_log_entry    300000 inputs  panics=0
+recovery_io::active_run        300000 inputs  panics=0
+timefmt::write_iso(i64)       2000000 inputs  panics=0

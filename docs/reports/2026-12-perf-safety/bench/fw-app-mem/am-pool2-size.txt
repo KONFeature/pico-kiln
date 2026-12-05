@@ -1,0 +1,2 @@
+   text	   data	    bss	    dec	    hex	filename
+ 715028	      0	 167112	 882140	  d75dc	target/thumbv8m.main-none-eabihf/release/kiln-firmware

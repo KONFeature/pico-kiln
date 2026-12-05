@@ -1,0 +1,20 @@
+    Updating crates.io index
+     Locking 90 packages to highest compatible versions
+   Compiling embedded-hal v1.0.0
+   Compiling kiln-core v0.1.0 (/Users/quentin/Workspace/Perso/worktrees/pico-kiln/pi-worktree-5de522d0-4e65-4b28-92b6-939bee6a7c5d-s0-0/rust/kiln-core)
+   Compiling kiln-hal v0.1.0 (/Users/quentin/Workspace/Perso/worktrees/pico-kiln/pi-worktree-5de522d0-4e65-4b28-92b6-939bee6a7c5d-s0-0/rust/kiln-hal)
+   Compiling kiln-app v0.1.0 (/Users/quentin/Workspace/Perso/worktrees/pico-kiln/pi-worktree-5de522d0-4e65-4b28-92b6-939bee6a7c5d-s0-0/rust/kiln-app)
+    Finished `release` profile [optimized] target(s) in 8.75s
+     Running `target/release/examples/bench_am`
+size_of::<Status>() = 320 B
+write_status_json status idle        361 B     775.3 ns/op (host)
+write_status_json status running     530 B    5390.1 ns/op (host)
+write_status_json status error       606 B    5949.5 ns/op (host)
+write_status_json status tuning      461 B    3805.1 ns/op (host)
+write_scheduled_endpoint             132 B    1141.8 ns/op (host)
+config JSON (default) = 996 B
+KilnConfig::write_json               996 B    5968.5 ns/op (host)
+config::parse (full body)            996 B   10926.0 ns/op (host)
+csv::write_row running                72 B    1023.3 ns/op (host)
+csv header = 138 B
+Status copy (try_get clone)          320 B      11.7 ns/op (host)

@@ -1,0 +1,3 @@
+     Running `target/release/ringbench`
+Ring::snapshot 8 KiB ring: 8134 B out, 4807 ns/op (host)
+Ring::push one 80 B line: 217 ns/op (host)

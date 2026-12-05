@@ -1,0 +1,22 @@
+bitfield v0.13.2
+bitfield v0.19.5
+bitflags v1.3.2
+bitflags v2.13.2
+embassy-hal-internal v0.4.0
+embassy-hal-internal v0.5.0 (*)
+embedded-hal v0.2.7
+embedded-hal v1.0.0
+embedded-io v0.6.1
+embedded-io v0.7.1
+embedded-io-async v0.6.1 (*)
+embedded-io-async v0.7.0 (*)
+heapless v0.8.0
+heapless v0.9.4
+nb v0.1.3
+nb v1.1.0
+rand_core v0.6.4
+rand_core v0.9.5
+serde v1.0.229
+serde v1.0.229
+syn v2.0.119
+syn v3.0.10

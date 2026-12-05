@@ -1,0 +1,27 @@
+diff --git a/web/src-tauri/Cargo.lock b/web/src-tauri/Cargo.lock
+index 3bd99e7..d1c2c65 100644
+--- a/web/src-tauri/Cargo.lock
++++ b/web/src-tauri/Cargo.lock
+@@ -4151,9 +4151,7 @@ dependencies = [
+  "bytes",
+  "libc",
+  "mio",
+- "parking_lot",
+  "pin-project-lite",
+- "signal-hook-registry",
+  "socket2",
+  "tokio-macros",
+  "windows-sys 0.61.2",
+diff --git a/web/src-tauri/vendor/tauri-plugin-background-service/Cargo.toml b/web/src-tauri/vendor/tauri-plugin-background-service/Cargo.toml
+index 32d4141..4062997 100644
+--- a/web/src-tauri/vendor/tauri-plugin-background-service/Cargo.toml
++++ b/web/src-tauri/vendor/tauri-plugin-background-service/Cargo.toml
+@@ -30,7 +30,7 @@ tauri = { version = "2" }
+ tauri-plugin-notification = "2"
+ serde = { version = "1", features = ["derive"] }
+ serde_json = "1"
+-tokio = { version = "1", features = ["full"] }
++tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+ tokio-util = { version = "0.7", features = ["rt"] }
+ thiserror = "2"
+ log = "0.4"

@@ -1,0 +1,15 @@
+   Compiling tokio-rustls v0.26.6
+   Compiling rustls-platform-verifier v0.7.1
+   Compiling hyper-rustls v0.27.10
+   Compiling reqwest v0.13.5
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 43.84s
+     Running unittests src/lib.rs (target/debug/build/app/484b657954595bab/out/app_lib-484b657954595bab)
+
+running 4 tests
+test monitor::tests::backoff_is_identity_when_reachable ... ok
+test monitor::tests::backoff_doubles_then_caps_at_one_minute ... ok
+test monitor::tests::backoff_never_shortens_a_slow_cadence ... ok
+test monitor::tests::backoff_survives_huge_failure_counts ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

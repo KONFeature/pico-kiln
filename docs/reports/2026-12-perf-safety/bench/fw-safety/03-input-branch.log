@@ -1,0 +1,57 @@
+   Compiling kiln-app v0.1.0 (/Users/quentin/Workspace/Perso/worktrees/pico-kiln/pi-worktree-39eead74-6d18-4e1b-b047-d9818ae64a56-s0-0/rust/kiln-app)
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 0.85s
+     Running tests/sa_input.rs (target/debug/build/kiln-app/2d58430ce830f5db/out/sa_input-2d58430ce830f5db)
+
+running 6 tests
+test sa_config_ssr_pin_unknown_silently_falls_back ... FAILED
+test sa_config_ssr_cycle_and_gains ... FAILED
+test sa_config_max_temp_above_sensor_range_rejected ... FAILED
+test sa_config_thermocouple_offset_bounds ... FAILED
+test sa_profile_nonfinite_or_absurd_rejected ... FAILED
+test sa_config_watchdog_bounds ... FAILED
+
+failures:
+
+---- sa_config_ssr_pin_unknown_silently_falls_back stdout ----
+
+thread 'sa_config_ssr_pin_unknown_silently_falls_back' (54176997) panicked at kiln-app/tests/sa_input.rs:34:5:
+SSR_PIN=99 accepted
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- sa_config_ssr_cycle_and_gains stdout ----
+
+thread 'sa_config_ssr_cycle_and_gains' (54176996) panicked at kiln-app/tests/sa_input.rs:28:5:
+SSR_CYCLE_TIME=0 accepted
+
+---- sa_config_max_temp_above_sensor_range_rejected stdout ----
+
+thread 'sa_config_max_temp_above_sensor_range_rejected' (54176995) panicked at kiln-app/tests/sa_input.rs:12:5:
+MAX_TEMP=inf accepted
+
+---- sa_config_thermocouple_offset_bounds stdout ----
+
+thread 'sa_config_thermocouple_offset_bounds' (54176998) panicked at kiln-app/tests/sa_input.rs:23:5:
+offset -500 C accepted (kiln over-fires by 500 C)
+
+---- sa_profile_nonfinite_or_absurd_rejected stdout ----
+
+thread 'sa_profile_nonfinite_or_absurd_rejected' (54177000) panicked at kiln-app/tests/sa_input.rs:46:9:
+accepted: {"name":"x","steps":[{"type":"ramp","target_temp":1e999,"desired_rate":100}]}
+
+---- sa_config_watchdog_bounds stdout ----
+
+thread 'sa_config_watchdog_bounds' (54176999) panicked at kiln-app/tests/sa_input.rs:18:5:
+WATCHDOG_TIMEOUT=0 accepted
+
+
+failures:
+    sa_config_max_temp_above_sensor_range_rejected
+    sa_config_ssr_cycle_and_gains
+    sa_config_ssr_pin_unknown_silently_falls_back
+    sa_config_thermocouple_offset_bounds
+    sa_config_watchdog_bounds
+    sa_profile_nonfinite_or_absurd_rejected
+
+test result: FAILED. 0 passed; 6 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p kiln-app --test sa_input`

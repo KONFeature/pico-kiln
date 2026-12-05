@@ -1,0 +1,37 @@
+diff --git a/rust/kiln-firmware/src/flash_handshake.rs b/rust/kiln-firmware/src/flash_handshake.rs
+index 7aa63b5..d9baa11 100644
+--- a/rust/kiln-firmware/src/flash_handshake.rs
++++ b/rust/kiln-firmware/src/flash_handshake.rs
+@@ -97,8 +97,17 @@ pub fn pause_requested() -> bool {
+     FLASH_LOCK.load(Ordering::Acquire) == REQUEST
+ }
+ 
++/// Longest Core 1 keeps feeding the watchdog while parked. A real flash op
++/// (page program ~1 ms, 4 KiB sector erase ~50-400 ms, even a multi-sector
++/// littlefs compaction) is far below this; if Core 0 has not released by then it
++/// is wedged between `request_pause` and `release`, and feeding on would leave
++/// the kiln parked (SSR off, firing dead) forever with the watchdog satisfied.
++/// After the bound Core 1 stops feeding and the watchdog resets the chip.
++const PARK_FEED_LIMIT_US: u32 = 3_000_000;
++
+ /// Core 1: publish [`PARKED`] and spin until Core 0 signals [`IDLE`], feeding the
+-/// watchdog through `raw_feed` so the chip is not reset during the write.
++/// watchdog through `raw_feed` so the chip is not reset during the write — for at
++/// most [`PARK_FEED_LIMIT_US`], after which the feed stops (watchdog reset).
+ ///
+ /// MUST be RAM-resident: it executes while flash (XIP) is disabled. `raw_feed`
+ /// must likewise touch only registers/RAM. The caller must have de-energised the
+@@ -107,8 +116,12 @@ pub fn pause_requested() -> bool {
+ #[inline(never)]
+ pub fn park_until_idle(mut raw_feed: impl FnMut()) {
+     FLASH_LOCK.store(PARKED, Ordering::Release);
++    // Free-running 1 MHz TIMER0 low word: a single register read, RAM/XIP-safe.
++    let t0 = rp_pac::TIMER0.timerawl().read();
+     while FLASH_LOCK.load(Ordering::Acquire) != IDLE {
+-        raw_feed();
++        if rp_pac::TIMER0.timerawl().read().wrapping_sub(t0) < PARK_FEED_LIMIT_US {
++            raw_feed();
++        }
+         core::hint::spin_loop();
+     }
+ }

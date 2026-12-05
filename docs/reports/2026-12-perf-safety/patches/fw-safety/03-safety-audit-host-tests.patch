@@ -1,0 +1,320 @@
+diff --git a/rust/kiln-app/tests/sa_fuzz.rs b/rust/kiln-app/tests/sa_fuzz.rs
+new file mode 100644
+index 0000000..d90d969
+--- /dev/null
++++ b/rust/kiln-app/tests/sa_fuzz.rs
+@@ -0,0 +1,55 @@
++//! SA: mutation fuzz of every parser reachable from the network (debug build =
++//! overflow checks ON, so arithmetic that would silently wrap in release panics here).
++use kiln_app::{api, config, profile_json};
++use std::panic::catch_unwind;
++
++struct Rng(u64);
++impl Rng { fn n(&mut self) -> u64 { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; self.0 } }
++
++const SEEDS: &[&str] = &[
++    r#"{"name":"x","steps":[{"type":"ramp","target_temp":600,"desired_rate":100,"min_rate":80},{"type":"hold","target_temp":600,"duration":600},{"type":"cooling","target_temp":100}]}"#,
++    r#"{"MAX_TEMP":1300,"SSR_PIN":[15,14],"WIFI_SSID":"a","THERMOCOUPLE_TYPE":"K","WATCHDOG_TIMEOUT":8000,"LCD_I2C_ADDR":39,"STALL_CONSECUTIVE_FAILS":3}"#,
++    r#"{"profile":"cone6","start_time":1893456000.5,"mode":"SAFE","max_temp":300}"#,
++];
++const TOK: &[&str] = &["1e999", "-1e999", "1e-999", "99999999999999999999", "-1", "0", "\"", "\\", "{", "}", "[", "]", ",", ":", "\u{0}", "é", "4294967296", "1e308", ".", "e", "-"];
++
++#[test]
++fn sa_fuzz_parsers_do_not_panic() {
++    let mut r = Rng(0x9E3779B97F4A7C15);
++    let mut panics = 0u32;
++    for it in 0..400_000u32 {
++        let mut s = SEEDS[(r.n() % 3) as usize].to_string();
++        for _ in 0..(1 + r.n() % 4) {
++            let chars: Vec<(usize, char)> = s.char_indices().collect();
++            if chars.is_empty() { break; }
++            let (i, c) = chars[(r.n() as usize) % chars.len()];
++            match r.n() % 4 {
++                0 => { s.replace_range(i..i + c.len_utf8(), TOK[(r.n() as usize) % TOK.len()]); }
++                1 => { s.insert_str(i, TOK[(r.n() as usize) % TOK.len()]); }
++                2 => { s.truncate(i); }
++                _ => { s.replace_range(i..i + c.len_utf8(), ""); }
++            }
++        }
++        let t = s.clone();
++        let ok = catch_unwind(move || {
++            let _ = profile_json::parse_profile(&t);
++            let _ = config::parse(&t);
++            let _ = api::json_get_str(&t, "profile");
++            let _ = api::json_get_f64(&t, "start_time");
++            let _ = api::json_get_f64(&t, "max_temp");
++        });
++        if ok.is_err() { panics += 1; if panics < 5 { eprintln!("PANIC input #{it}: {s:?}"); } }
++    }
++    assert_eq!(panics, 0, "{panics} inputs panicked");
++}
++
++#[test]
++#[ignore = "SA-NEW: GET /api/config returns WIFI_PASSWORD in clear (run with --ignored)"]
++fn sa_get_config_leaks_wifi_password() {
++    let cfg = config::parse(r#"{"WIFI_SSID":"home","WIFI_PASSWORD":"hunter2hunter2"}"#).unwrap();
++    let mut out = String::new();
++    cfg.write_json(&mut W2(&mut out)).unwrap();
++    struct W2<'a>(&'a mut String);
++    impl core::fmt::Write for W2<'_> { fn write_str(&mut self, s: &str) -> core::fmt::Result { self.0.push_str(s); Ok(()) } }
++    assert!(!out.contains("hunter2hunter2"), "GET /api/config body contains the WiFi password in clear");
++}
+diff --git a/rust/kiln-app/tests/sa_input.rs b/rust/kiln-app/tests/sa_input.rs
+new file mode 100644
+index 0000000..2c226bc
+--- /dev/null
++++ b/rust/kiln-app/tests/sa_input.rs
+@@ -0,0 +1,67 @@
++//! SA (safety audit): hostile / absurd config + profile input accepted by the
++//! unauthenticated POST /api/config and PUT /api/files paths.
++use kiln_app::config;
++use kiln_app::profile_json::parse_profile;
++
++fn rejects(json: &str) -> bool {
++    config::parse(json).is_err()
++}
++
++#[test]
++#[ignore = "SA gap on be1125e; fixed on fix/firmware-safety-audit via apply_patch/parse_runnable (run with --ignored)"]
++fn sa_config_max_temp_above_sensor_range_rejected() {
++    assert!(rejects(r#"{"MAX_TEMP": 1e999}"#), "MAX_TEMP=inf accepted");
++    assert!(rejects(r#"{"MAX_TEMP": 5000}"#), "MAX_TEMP=5000 accepted");
++    assert!(rejects(r#"{"MAX_TEMP": -10}"#), "MAX_TEMP=-10 accepted");
++}
++#[test]
++#[ignore = "SA gap on be1125e; fixed on fix/firmware-safety-audit via apply_patch/parse_runnable (run with --ignored)"]
++fn sa_config_watchdog_bounds() {
++    assert!(rejects(r#"{"WATCHDOG_TIMEOUT": 0}"#), "WATCHDOG_TIMEOUT=0 accepted");
++    assert!(rejects(r#"{"WATCHDOG_TIMEOUT": 4000000000}"#), "WATCHDOG_TIMEOUT=4e9 accepted (embassy-rp asserts on >8.3 s)");
++}
++#[test]
++#[ignore = "SA gap on be1125e; fixed on fix/firmware-safety-audit via apply_patch/parse_runnable (run with --ignored)"]
++fn sa_config_thermocouple_offset_bounds() {
++    assert!(rejects(r#"{"THERMOCOUPLE_OFFSET": -500}"#), "offset -500 C accepted (kiln over-fires by 500 C)");
++    assert!(rejects(r#"{"THERMOCOUPLE_OFFSET": -1e999}"#), "offset -inf accepted");
++}
++#[test]
++#[ignore = "SA gap on be1125e; fixed on fix/firmware-safety-audit via apply_patch/parse_runnable (run with --ignored)"]
++fn sa_config_ssr_cycle_and_gains() {
++    assert!(rejects(r#"{"SSR_CYCLE_TIME": 0}"#), "SSR_CYCLE_TIME=0 accepted");
++    assert!(rejects(r#"{"PID_KP_BASE": 1e999}"#), "kp=inf accepted");
++}
++#[test]
++#[ignore = "SA gap on be1125e; fixed on fix/firmware-safety-audit via apply_patch/parse_runnable (run with --ignored)"]
++fn sa_config_ssr_pin_unknown_silently_falls_back() {
++    // pin 99 / 255 are not in the pool; the firmware then silently drives GPIO15.
++    assert!(rejects(r#"{"SSR_PIN": 99}"#), "SSR_PIN=99 accepted");
++}
++#[test]
++#[ignore = "SA gap on be1125e; fixed on fix/firmware-safety-audit via apply_patch/parse_runnable (run with --ignored)"]
++fn sa_profile_nonfinite_or_absurd_rejected() {
++    let bad = [
++        r#"{"name":"x","steps":[{"type":"ramp","target_temp":1e999,"desired_rate":100}]}"#,
++        r#"{"name":"x","steps":[{"type":"ramp","target_temp":2500,"desired_rate":100}]}"#,
++        r#"{"name":"x","steps":[{"type":"ramp","target_temp":900,"desired_rate":-5}]}"#,
++        r#"{"name":"x","steps":[{"type":"hold","target_temp":900,"duration":1e30}]}"#,
++        r#"{"name":"x","steps":[{"type":"hold","target_temp":-1e999,"duration":10}]}"#,
++    ];
++    for b in bad {
++        assert!(parse_profile(b).is_err(), "accepted: {b}");
++    }
++}
++
++/// Characterisation (passes today): crash recovery has NO outage-age gate. A cold
++/// kiln that was at 45 C when power failed "recovers" after any outage length as
++/// long as it is within MAX_RECOVERY_TEMP_DELTA (30 C) of that value - e.g. three
++/// days later at 22 C. The only inputs are temperatures; power-loss loses the RTC.
++#[test]
++fn sa_recovery_resumes_low_temp_run_regardless_of_outage_length() {
++    use kiln_core::recovery::{check_recovery, LastLogEntry};
++    use kiln_core::state::KilnState;
++    let e = LastLogEntry { state: KilnState::Running, last_temp: 45.0, last_target_temp: 100.0,
++                           elapsed_seconds: 300.0, step_index: Some(0) };
++    assert!(check_recovery(&e, 22.0, 30.0).can_recover);
++}
+diff --git a/rust/kiln-control/tests/sa_loop.rs b/rust/kiln-control/tests/sa_loop.rs
+new file mode 100644
+index 0000000..498523f
+--- /dev/null
++++ b/rust/kiln-control/tests/sa_loop.rs
+@@ -0,0 +1,141 @@
++//! SA (safety audit): whole-loop behaviours on the mock platform.
++//! Run: cargo test -p kiln-control --features mock --test sa_loop
++use kiln_control::mock::{CountingWatchdog, MockSensor, MockSsr};
++use kiln_control::{ControlParams, Controller};
++use kiln_core::profile::{Profile, Step};
++use kiln_core::protocol::{Command, ProfileName};
++use kiln_core::state::KilnState;
++
++fn ctl(raw: f32) -> Controller<MockSensor, MockSsr, CountingWatchdog> {
++    Controller::new(MockSensor::new(raw), MockSsr::new(), CountingWatchdog::new(), ControlParams::default(), 0)
++}
++
++/// Thermocouple fell out of the kiln / reads ambient forever while the profile
++/// holds 1000 C. How long does the element stay at ~100 % before anything trips?
++fn run_detached(profile: Profile, hours: u64) -> (KilnState, u64) {
++    let mut c = ctl(25.0);
++    c.iterate(None, 500, 0);
++    c.iterate(
++        Some(Command::RunProfile { profile: ProfileName::new("p.json").unwrap(), parsed: profile }),
++        1_000,
++        1,
++    );
++    let mut on_ms = 0u64;
++    let mut t = 1_000u64;
++    let end = hours * 3_600_000;
++    while t < end {
++        c.iterate(None, t, (t / 1000) as i64);
++        if c.snapshot(t, (t / 1000) as i64).state == KilnState::Error {
++            return (KilnState::Error, on_ms);
++        }
++        for k in 1..=10u64 {
++            if c.ssr_subtick(t + k * 100).unwrap() {
++                on_ms += 100;
++            }
++        }
++        t += 1_000;
++    }
++    (c.snapshot(t, (t / 1000) as i64).state, on_ms)
++}
++
++#[test]
++#[ignore = "SA gap on be1125e; fixed on fix/firmware-safety-audit (run with --ignored)"]
++fn sa_hold_with_detached_tc_must_trip_within_30_min() {
++    let p = Profile::new(&[Step::hold(1000.0, 4.0 * 3600.0)]).unwrap();
++    let (st, on_ms) = run_detached(p, 2);
++    eprintln!("hold/detached: state={st:?} element_on={} s", on_ms / 1000);
++    assert_eq!(st, KilnState::Error, "element on {} s with no temperature response", on_ms / 1000);
++    assert!(on_ms < 30 * 60 * 1000);
++}
++
++#[test]
++fn sa_ramp_with_detached_tc_trip_latency() {
++    let p = Profile::new(&[Step::ramp(1000.0, Some(100.0), None)]).unwrap();
++    let (st, on_ms) = run_detached(p, 2);
++    eprintln!("ramp/detached: state={st:?} element_on={} s", on_ms / 1000);
++    assert_eq!(st, KilnState::Error);
++    assert!(on_ms < 15 * 60 * 1000, "stall detector took {} s of element-on time", on_ms / 1000);
++}
++
++#[test]
++fn sa_sensor_fault_budget_element_on_time() {
++    // Healthy at 25 C, running a hot profile; then every read faults. How long does
++    // the loop keep driving the SSR on the stale last-good value before shutdown?
++    let p = Profile::new(&[Step::ramp(1000.0, Some(300.0), None)]).unwrap();
++    let mut c = ctl(25.0);
++    c.iterate(None, 500, 0);
++    c.iterate(Some(Command::RunProfile { profile: ProfileName::new("p.json").unwrap(), parsed: p }), 1_000, 1);
++    let mut t = 1_000u64;
++    for _ in 0..30 { c.iterate(None, t, (t / 1000) as i64); for k in 1..=10u64 { let _ = c.ssr_subtick(t + k * 100); } t += 1_000; }
++    c.sensor_mut().fault = true;
++    let mut on_ms = 0u64;
++    let mut secs = 0u64;
++    loop {
++        let o = c.iterate(None, t, (t / 1000) as i64);
++        if o.faulted { break; }
++        for k in 1..=10u64 { if c.ssr_subtick(t + k * 100).unwrap() { on_ms += 100; } }
++        t += 1_000; secs += 1;
++    }
++    eprintln!("sensor-fault budget: {secs} s of blind control, element on {} s", on_ms / 1000);
++    assert!(secs <= 40, "kept heating blind for {secs} s"); // by design: 40 cold-start / 20 hot faults tolerated
++}
++
++// ---- invariant fuzz: random sensor + random commands --------------------------------
++struct Rng(u64);
++impl Rng { fn n(&mut self) -> u64 { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; self.0 }
++           fn f(&mut self, lo: f32, hi: f32) -> f32 { lo + (self.n() % 1_000_000) as f32 / 1e6 * (hi - lo) } }
++
++#[test]
++fn sa_invariants_under_random_sensor_and_commands() {
++    let mut r = Rng(0xDEADBEEFCAFEF00D);
++    let mut viol = 0u32;
++    for run in 0..300 {
++        let mut c = ctl(25.0);
++        let mut t = 500u64;
++        let mut temp = 25.0f32;
++        for tick in 0..2_000u32 {
++            // random-walk temperature with occasional jumps / out-of-range / faults
++            temp += r.f(-5.0, 6.0);
++            if r.n() % 97 == 0 { temp = r.f(-200.0, 2_000.0); }
++            c.sensor_mut().set_temp(temp);
++            c.sensor_mut().fault = r.n() % 41 == 0 || (r.n() % 500 < 30 && tick % 7 < 3);
++            let cmd = match r.n() % 40 {
++                0 => { let tgt = r.f(20.0, 1_250.0); let rate = r.f(10.0, 500.0);
++                       Some(Command::RunProfile { profile: ProfileName::new("f.json").unwrap(),
++                         parsed: Profile::new(&[Step::ramp(tgt, Some(rate), None), Step::hold(tgt, r.f(60.0, 7_200.0))]).unwrap() }) }
++                1 => Some(Command::Stop), 2 => Some(Command::ClearError), 3 => Some(Command::Shutdown),
++                _ => None };
++            let wall = (t / 1000) as i64;
++            let o = c.iterate(cmd, t, wall);
++            let snap = c.snapshot(t, wall);
++            let mut any_on = false;
++            for k in 1..=10u64 { any_on |= c.ssr_subtick(t + k * 100).unwrap(); }
++            let st = snap.state;
++            // INV1: relay never on in Error / Idle / Complete
++            if any_on && !matches!(st, KilnState::Running | KilnState::Tuning) { viol += 1; eprintln!("run {run} tick {tick}: relay ON in {st:?}"); }
++            // INV2: faulted iteration => relay off for the whole second
++            if o.faulted && any_on { viol += 1; eprintln!("run {run} tick {tick}: relay ON on faulted tick"); }
++            // INV3: reported temp above max => must be Error
++            if snap.current_temp > 1300.0 && st != KilnState::Error { viol += 1; eprintln!("run {run} tick {tick}: {} C but {st:?}", snap.current_temp); }
++            // INV4: output finite and within 0..=100
++            if !(snap.ssr_output >= 0.0 && snap.ssr_output <= 100.0) { viol += 1; eprintln!("ssr_output {}", snap.ssr_output); }
++            t += 1_000;
++        }
++    }
++    assert_eq!(viol, 0, "{viol} invariant violations");
++}
++
++#[test]
++#[ignore = "SA gap on be1125e; fixed on fix/firmware-safety-audit (run with --ignored)"]
++fn sa_run_profile_must_not_clear_error_without_clear_error() {
++    let mut c = ctl(25.0);
++    c.iterate(None, 500, 0);
++    c.sensor_mut().set_temp(1400.0);
++    for i in 0..4u64 { c.iterate(None, 1_000 + i * 1_000, 1 + i as i64); }
++    assert_eq!(c.snapshot(5_000, 5).state, KilnState::Error);
++    c.sensor_mut().set_temp(25.0);
++    for i in 0..4u64 { c.iterate(None, 6_000 + i * 1_000, 6 + i as i64); }
++    let p = Profile::new(&[Step::hold(1000.0, 3600.0)]).unwrap();
++    c.iterate(Some(Command::RunProfile { profile: ProfileName::new("p.json").unwrap(), parsed: p }), 11_000, 11);
++    assert_eq!(c.snapshot(11_000, 11).state, KilnState::Error, "RunProfile silently cleared the ERROR");
++}
+diff --git a/rust/kiln-hal/tests/sa_dead_bus.rs b/rust/kiln-hal/tests/sa_dead_bus.rs
+new file mode 100644
+index 0000000..95d6518
+--- /dev/null
++++ b/rust/kiln-hal/tests/sa_dead_bus.rs
+@@ -0,0 +1,33 @@
++//! SA: a MAX31856 that is absent / unpowered / has a stuck-low MISO. A dead bus
++//! must be a sensor FAULT, never a plausible 0.0 C reading (which makes the PID
++//! command full power on a "cold" kiln forever).
++use embedded_hal::spi::{ErrorType, Operation, SpiDevice};
++use kiln_hal::max31856::Max31856;
++use kiln_hal::platform::TempSensor;
++
++struct Bus(u8); // every byte read back is this value
++impl ErrorType for Bus { type Error = core::convert::Infallible; }
++impl SpiDevice for Bus {
++    fn transaction(&mut self, ops: &mut [Operation<'_, u8>]) -> Result<(), Self::Error> {
++        for op in ops { if let Operation::Read(b) = op { b.fill(self.0); } }
++        Ok(())
++    }
++}
++
++fn judge(fill: u8) -> (bool, f32) {
++    let mut s = Max31856::new(Bus(fill));
++    (s.has_fault().unwrap(), TempSensor::read_temperature(&mut s).unwrap())
++}
++
++#[test]
++fn sa_stuck_high_miso_is_a_fault() {
++    let (fault, _) = judge(0xFF);
++    assert!(fault);
++}
++
++#[test]
++#[ignore = "SA gap on be1125e; fixed on fix/firmware-safety-audit (readback) (run with --ignored)"]
++fn sa_stuck_low_miso_must_be_a_fault_not_zero_celsius() {
++    let (fault, t) = judge(0x00);
++    assert!(fault, "dead bus (all zeros): has_fault=false, temperature={t} C -> treated as a healthy cold kiln");
++}

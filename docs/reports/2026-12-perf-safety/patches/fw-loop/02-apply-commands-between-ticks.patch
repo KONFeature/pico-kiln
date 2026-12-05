@@ -1,0 +1,89 @@
+diff --git a/rust/kiln-control/src/controller.rs b/rust/kiln-control/src/controller.rs
+index db56cb1..509964f 100644
+--- a/rust/kiln-control/src/controller.rs
++++ b/rust/kiln-control/src/controller.rs
+@@ -334,6 +334,15 @@ where
+         Ok(on)
+     }
+ 
++    /// Apply a command between outer ticks (the async runner calls this from the
++    /// SSR sub-tick loop the moment a command arrives, so a Stop/Shutdown takes
++    /// effect within one sub-tick instead of waiting for the next 1 s `iterate`).
++    /// Same handler `iterate` runs first thing each tick; does not read the sensor,
++    /// feed the watchdog or advance the PID.
++    pub fn apply_command(&mut self, cmd: Command, now_ms: u64, wall_s: i64) {
++        self.handle_command(cmd, now_ms, wall_s);
++    }
++
+     /// Immediately de-energise the relay(s) and zero the duty — the EMERGENCY
+     /// path (sensor fault, over-temp, stop). Zeroing the schedule keeps the
+     /// relay off until a fresh `set_output`.
+diff --git a/rust/kiln-control/src/lib.rs b/rust/kiln-control/src/lib.rs
+index 0f2d807..a26904c 100644
+--- a/rust/kiln-control/src/lib.rs
++++ b/rust/kiln-control/src/lib.rs
+@@ -321,6 +321,30 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn stop_applied_between_ticks_de_energises_before_the_next_iterate() {
++        let mut c = new_controller();
++        let profile = Profile::new(&[Step::ramp(1200.0, Some(10_000.0), None)]).unwrap();
++        c.iterate(None, 500, 0);
++        c.iterate(
++            Some(Command::RunProfile {
++                profile: name("glaze.json"),
++                parsed: profile,
++            }),
++            1_000,
++            1,
++        );
++        c.iterate(None, 2_000, 2);
++        assert!(c.ssr_subtick(21_000).unwrap(), "relay ON at high duty");
++
++        // 300 ms after the last outer tick, 700 ms before the next one.
++        let off_before = c.ssr().force_off_count;
++        c.apply_command(Command::Stop, 21_300, 21);
++        assert_eq!(c.state(), KilnState::Idle);
++        assert!(c.ssr().force_off_count > off_before);
++        assert!(!c.ssr_subtick(21_400).unwrap(), "relay stays OFF at the next sub-tick");
++    }
++
+     #[test]
+     fn scheduled_profile_fires_when_due() {
+         let mut c = new_controller();
+diff --git a/rust/kiln-firmware/src/main.rs b/rust/kiln-firmware/src/main.rs
+index be8c532..bc0c24c 100644
+--- a/rust/kiln-firmware/src/main.rs
++++ b/rust/kiln-firmware/src/main.rs
+@@ -23,7 +23,7 @@
+ #![no_main]
+ 
+ use embassy_executor::Executor;
+-use embassy_futures::select::select;
++use embassy_futures::select::{select, select3};
+ use embassy_rp::gpio::{Level, Output};
+ use embassy_rp::multicore::{spawn_core1, Stack};
+ use embassy_rp::Peri;
+@@ -307,12 +307,19 @@ async fn control_task(
+             // flash (PAUSE_WAKE) instead of only noticing at the next sub-tick
+             // boundary — collapses Core 0's busy-spin in `request_pause` from up
+             // to ~sub_ms down to the flash-op time itself.
+-            let _ = select(
++            let _ = select3(
+                 Timer::after(Duration::from_millis(sub_ms)),
+                 flash_handshake::PAUSE_WAKE.wait(),
++                commands.ready_to_receive(),
+             )
+             .await;
+ 
++            // Apply commands the moment they arrive (Stop/Shutdown within one
++            // sub-tick, not at the next 1 s outer tick).
++            while let Ok(cmd) = commands.try_receive() {
++                controller.apply_command(cmd, Instant::now().as_millis(), NtpClock::unix_seconds_i64());
++            }
++
+             // Flash handshake: if Core 0 is about to program flash, de-energise
+             // the SSR now (flash still live) and park in RAM until it is done.
+             // `pause_ssr_off` (NOT `force_ssr_off`): only the pins are dropped;

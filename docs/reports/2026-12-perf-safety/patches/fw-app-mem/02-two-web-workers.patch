@@ -1,0 +1,38 @@
+diff --git a/rust/kiln-app/src/api.rs b/rust/kiln-app/src/api.rs
+index 78a9655..2d84545 100644
+--- a/rust/kiln-app/src/api.rs
++++ b/rust/kiln-app/src/api.rs
+@@ -14,22 +14,17 @@ use kiln_core::protocol::Command;
+ use kiln_core::tuner::TuningMode;
+ 
+ /// Max simultaneous TCP connections (`MAX_CONCURRENT_CONNECTIONS`), and thus the
+-/// picoserve worker-pool size — **the single biggest static-RAM lever** on the
+-/// device. Each worker future is ~84 KB, dominated by picoserve's own `select`
+-/// serve loop (it holds the request-reader, dispatch, and response-writer branches
+-/// concurrently); that floor is not reducible from handler code. The response
+-/// layer keeps `ApiResponse` tiny (render inputs only, buffered once in `write_to`)
+-/// — worth ~12 KB/worker and makes new routes cheap, but it does not move that
+-/// floor. ONE worker, deliberately: picoserve's combined-router serve future polls
+-/// with a very deep stack frame (the whole nested-`Router` type), measured at
+-/// ~249 KB on the response-render path — MORE than the Core 0 stack at 2-3 workers.
+-/// Each worker's ~84 KB pool slot is `.bss` stolen straight from that stack, so
+-/// every extra worker makes the overflow worse, not the concurrency better. At 1
+-/// worker the pool drops to ~84 KB and the stack grows past 300 KB, clearing the
+-/// peak. The cost is serialised connections (a browser's parallel requests queue in
+-/// the TCP backlog) — fine for a single-user kiln UI. Raising this REQUIRES first
+-/// shrinking picoserve's per-poll stack (fewer routes / a smaller router).
+-pub const MAX_CONCURRENT_CONNECTIONS: usize = 1;
++/// picoserve worker-pool size. Each worker is a `.bss` pool slot taken from the
++/// Core 0 stack region. MEASURED on picoserve 0.21 (nightly-2026-12-04, release):
++/// `web_task::POOL` is 21,016 B per worker (it was ~84 KB on picoserve 0.20), so
++/// 2 workers cost +21.4 KB `.bss` (145,744 -> 167,112 B total) and the stack peak
++/// does not scale with workers (a single executor polls one worker at a time).
++/// embassy-net/smoltcp has no accept backlog: a SYN that arrives while every
++/// worker holds a connection is refused, so with ONE worker any second client (or
++/// a browser's parallel requests) fails fast instead of queueing. TWO workers let
++/// a keep-alive browser tab and the Tauri background monitor coexist.
++/// Re-measure the Core 0 stack high-water (`compile.sh --debug`) before raising it.
++pub const MAX_CONCURRENT_CONNECTIONS: usize = 2;
+ /// Max upload size in bytes (`MAX_UPLOAD_SIZE`, 500 KB).
+ pub const MAX_UPLOAD_SIZE: u32 = 512_000;
+ /// Max buffered non-upload request body (`MAX_JSON_BODY`). Command/config JSON

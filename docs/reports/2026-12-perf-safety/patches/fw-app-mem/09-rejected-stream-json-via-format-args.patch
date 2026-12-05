@@ -1,0 +1,113 @@
+diff --git a/rust/kiln-app/src/server.rs b/rust/kiln-app/src/server.rs
+index 7a2279b..ff2de61 100644
+--- a/rust/kiln-app/src/server.rs
++++ b/rust/kiln-app/src/server.rs
+@@ -504,13 +504,6 @@ mod web {
+     /// Owned inside the tiny `ApiResponse::Message`; the longest is
+     /// `"Started profile: <name>"`. Held per route slot, so kept small.
+     const MSG_CAP: usize = 96;
+-    /// Per-response JSON render buffer used inside `write_to`. picoserve's serve
+-    /// future holds several of these un-overlapped (the recursive router + the
+-    /// `Response` move chain), so the size is multiplied across the worker.
+-    /// Sized to match the `config_post` canonical buffer (2 KiB): a config with
+-    /// maxed string fields can exceed 1.5 KiB, and `GET /api/config` must never
+-    /// emit a silently truncated body.
+-    const RENDER_CAP: usize = 2048;
+ 
+     /// Router-construction props implementing picoserve 0.21's [`AppBuilder`].
+     /// Using the trait (rather than a bare module-level `type Foo = impl ...`)
+@@ -1088,6 +1081,19 @@ mod web {
+         ("Access-Control-Allow-Headers", "Content-Type"),
+     ];
+ 
++    /// Adapter that lets a JSON writer (`fn(&mut impl fmt::Write)`) be a
++    /// `Display`, so a response body can be `format_args!("{}", Fmt(..))`.
++    /// picoserve measures such a body with a counting writer (for
++    /// `Content-Length`) and then streams the same bytes straight into the
++    /// socket, so no intermediate render buffer ever exists on the stack.
++    struct Fmt<F>(F);
++
++    impl<F: Fn(&mut core::fmt::Formatter<'_>) -> core::fmt::Result> core::fmt::Display for Fmt<F> {
++        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
++            (self.0)(f)
++        }
++    }
++
+     /// Send `body` as a CORS response with `content_type` and `status`. One place
+     /// for every JSON/text/asset arm of [`ApiResponse::write_to`]; the render
+     /// buffers it is handed are locals of `write_to`, so one per connection.
+@@ -1150,64 +1156,55 @@ mod web {
+             match self {
+                 // --- JSON bodies rendered into a single per-connection buffer ---
+                 ApiResponse::Status(state) => {
+-                    let mut b = heapless::String::<RENDER_CAP>::new();
+-                    let _ = json::write_status_json(&mut b, &state.latest());
++                    let status = state.latest();
+                     respond(
+                         StatusCode::OK,
+                         "application/json",
+-                        b,
++                        format_args!("{}", Fmt(|f: &mut core::fmt::Formatter<'_>| json::write_status_json(f, &status))),
+                         connection,
+                         response_writer,
+                     )
+                     .await
+                 }
+                 ApiResponse::Scheduled(state) => {
+-                    let mut b = heapless::String::<RENDER_CAP>::new();
+-                    let _ = json::write_scheduled_endpoint(&mut b, &state.latest());
++                    let status = state.latest();
+                     respond(
+                         StatusCode::OK,
+                         "application/json",
+-                        b,
++                        format_args!("{}", Fmt(|f: &mut core::fmt::Formatter<'_>| json::write_scheduled_endpoint(f, &status))),
+                         connection,
+                         response_writer,
+                     )
+                     .await
+                 }
+                 ApiResponse::Config(state) => {
+-                    let mut b = heapless::String::<RENDER_CAP>::new();
+-                    let _ = state.config.write_json(&mut b);
+                     respond(
+                         StatusCode::OK,
+                         "application/json",
+-                        b,
++                        format_args!("{}", Fmt(|f: &mut core::fmt::Formatter<'_>| state.config.write_json(f))),
+                         connection,
+                         response_writer,
+                     )
+                     .await
+                 }
+                 ApiResponse::Message(msg) => {
+-                    let mut b = heapless::String::<RENDER_CAP>::new();
+-                    let _ = write!(b, "{{\"message\":\"{}\"}}", msg);
+                     respond(
+                         StatusCode::OK,
+                         "application/json",
+-                        b,
++                        format_args!("{{\"message\":\"{}\"}}", msg),
+                         connection,
+                         response_writer,
+                     )
+                     .await
+                 }
+                 ApiResponse::Uploaded { name, written } => {
+-                    let mut b = heapless::String::<RENDER_CAP>::new();
+-                    let _ = write!(
+-                        b,
+-                        "{{\"message\":\"Uploaded {}\",\"filename\":\"{}\",\"size\":{}}}",
+-                        name, name, written
+-                    );
+                     respond(
+                         StatusCode::OK,
+                         "application/json",
+-                        b,
++                        format_args!(
++                            "{{\"message\":\"Uploaded {}\",\"filename\":\"{}\",\"size\":{}}}",
++                            name, name, written
++                        ),
+                         connection,
+                         response_writer,
+                     )

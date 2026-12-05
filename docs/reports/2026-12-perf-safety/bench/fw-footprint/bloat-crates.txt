@@ -1,0 +1,252 @@
+warning: reading config from `[target.thumbv8m.main-none-eabihf]`
+ |
+ = note: `[target.thumbv8m.main-none-eabihf]` will be ignored or error in a future version
+ = help: to configure `thumbv8m.main-none-eabihf`, quote the key like `[target."thumbv8m.main-none-eabihf"]`
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling serde_core v1.0.229
+   Compiling libc v0.2.191
+   Compiling stable_deref_trait v1.2.1
+   Compiling embedded-hal v1.0.0
+   Compiling nb v1.1.0
+   Compiling version_check v0.9.5
+   Compiling memchr v2.8.3
+   Compiling byteorder v1.5.1
+   Compiling heapless v0.9.4
+   Compiling cfg-if v1.0.5
+   Compiling hash32 v0.3.1
+   Compiling critical-section v1.2.0
+   Compiling regex-syntax v0.8.12
+   Compiling nb v0.1.3
+   Compiling either v1.19.0
+   Compiling futures-core v0.3.34
+   Compiling rustversion v1.0.23
+   Compiling void v1.0.2
+   Compiling embedded-hal v0.2.7
+   Compiling generic-array v0.14.9
+   Compiling futures-sink v0.3.34
+   Compiling aho-corasick v1.1.5
+   Compiling cortex-m v0.7.10
+   Compiling embedded-io v0.7.1
+   Compiling embedded-io-async v0.7.0
+   Compiling typenum v1.20.1
+   Compiling semver-parser v0.7.0
+   Compiling semver v0.9.0
+   Compiling syn v2.0.119
+   Compiling syn v3.0.10
+   Compiling litrs v1.1.0
+   Compiling parking_lot_core v0.9.12
+   Compiling embassy-sync v0.8.0
+   Compiling embassy-time-driver v0.2.2
+   Compiling log v0.4.35
+   Compiling embedded-hal-async v1.0.0
+   Compiling document-features v0.2.12
+   Compiling rustc_version v0.2.3
+   Compiling smallvec v1.16.6
+   Compiling unicode-xid v0.2.6
+   Compiling scopeguard v1.2.0
+   Compiling lock_api v0.4.14
+   Compiling regex-automata v0.4.19
+   Compiling bare-metal v0.2.5
+   Compiling cpufeatures v0.2.17
+   Compiling equivalent v1.0.3
+   Compiling cortex-m-macros v0.7.8
+   Compiling siphasher v1.0.4
+   Compiling crypto-common v0.1.6
+   Compiling block-buffer v0.10.4
+   Compiling hashbrown v0.17.2
+   Compiling digest v0.10.7
+   Compiling phf_shared v0.11.3
+   Compiling keccak v0.1.6
+   Compiling parking_lot v0.12.5
+   Compiling glob v0.3.4
+   Compiling new_debug_unreachable v1.0.6
+   Compiling vcell v0.1.3
+   Compiling bit-vec v0.8.0
+   Compiling precomputed-hash v0.1.1
+   Compiling cortex-m-rt v0.7.7
+   Compiling fixedbitset v0.5.9
+   Compiling paste v1.0.15
+   Compiling term v1.2.1
+   Compiling same-file v1.0.6
+   Compiling indexmap v2.14.2
+   Compiling walkdir v2.5.1
+   Compiling ascii-canvas v4.0.0
+   Compiling bit-set v0.8.0
+   Compiling string_cache v0.8.9
+   Compiling clang-sys v1.9.1
+   Compiling volatile-register v0.2.2
+   Compiling embassy-time v0.5.1
+   Compiling sha3 v0.10.9
+   Compiling ena v0.14.4
+   Compiling itertools v0.14.0
+   Compiling serde v1.0.229
+   Compiling petgraph v0.7.1
+   Compiling pico-args v0.5.0
+   Compiling shlex v2.0.1
+   Compiling bitfield v0.13.2
+   Compiling find-msvc-tools v0.1.17
+   Compiling embassy-net-driver v0.2.0
+   Compiling autocfg v1.5.1
+   Compiling cc v1.13.0
+   Compiling regex v1.13.2
+   Compiling lalrpop-util v0.22.2
+   Compiling num-traits v0.2.19
+   Compiling embassy-futures v0.1.2
+   Compiling minimal-lexical v0.2.1
+   Compiling nom v7.1.3
+   Compiling libloading v0.8.9
+   Compiling lalrpop v0.22.2
+   Compiling smoltcp v0.13.1
+   Compiling fnv v1.0.7
+   Compiling serde_derive v1.0.229
+   Compiling futures-macro v0.3.34
+   Compiling futures-task v0.3.34
+   Compiling bindgen v0.70.1
+   Compiling embedded-io-async v0.6.1
+   Compiling arrayvec v0.7.9
+   Compiling num_enum_derive v0.7.6
+   Compiling portable-atomic v1.15.0
+   Compiling strsim v0.11.1
+   Compiling pin-project-lite v0.2.19
+   Compiling debug-helper v0.3.14
+   Compiling zerocopy v0.8.66
+   Compiling ident_case v1.0.1
+   Compiling darling_core v0.20.11
+   Compiling num_enum v0.7.6
+   Compiling cexpr v0.6.0
+   Compiling crc-any v2.5.1
+   Compiling futures-util v0.3.34
+   Compiling zerocopy-derive v0.8.66
+   Compiling pio-core v0.3.0
+   Compiling bitfield-macros v0.19.5
+   Compiling cortex-m-rt-macros v0.7.7
+   Compiling proc-macro-error-attr2 v2.0.0
+   Compiling itertools v0.13.0
+   Compiling embedded-nal v0.9.0
+   Compiling shlex v1.3.0
+   Compiling bitflags v2.13.2
+   Compiling embassy-executor-timer-queue v0.1.0
+   Compiling rustc-hash v1.1.0
+   Compiling unicode-width v0.1.14
+   Compiling unicode-segmentation v1.13.3
+   Compiling bitflags v1.3.2
+   Compiling embassy-hal-internal v0.4.0
+   Compiling termcolor v1.4.1
+   Compiling embedded-io v0.6.1
+   Compiling managed v0.8.0
+   Compiling embassy-time-queue-utils v0.3.2
+   Compiling darling_macro v0.20.11
+   Compiling codespan-reporting v0.11.1
+   Compiling convert_case v0.10.0
+   Compiling embedded-nal-async v0.9.0
+   Compiling proc-macro-error2 v2.0.1
+   Compiling bitfield v0.19.5
+   Compiling rp2040-boot2 v0.3.0
+   Compiling tinyrlibc v0.5.1
+   Compiling rgb v0.8.53
+   Compiling heapless v0.8.0
+   Compiling fixed v1.31.0
+   Compiling rp-pac v7.0.0
+   Compiling embedded-storage v0.3.2
+   Compiling thiserror v2.0.21
+   Compiling embassy-hal-internal v0.5.0
+   Compiling embedded-storage-async v0.4.2
+   Compiling embassy-net v0.9.1
+   Compiling smart-leds-trait v0.3.2
+   Compiling usbd-hid-descriptors v0.10.2
+   Compiling derive_more-impl v2.1.1
+   Compiling darling v0.20.11
+   Compiling embassy-usb-driver v0.2.2
+   Compiling thiserror-impl v2.0.21
+   Compiling pin-project-internal v1.2.0
+   Compiling embassy-net-driver-channel v0.4.0
+   Compiling futures-channel v0.3.34
+   Compiling as-slice v0.2.1
+   Compiling embassy-rp v0.10.0
+   Compiling delog v0.1.8
+   Compiling futures-io v0.3.34
+   Compiling bytemuck v1.25.2
+   Compiling embassy-executor v0.10.0
+   Compiling az v1.3.0
+   Compiling pin-project v1.2.0
+   Compiling usbd-hid-macros v0.10.2
+   Compiling futures v0.3.34
+   Compiling derive_more v2.1.1
+   Compiling aligned v0.4.3
+   Compiling embassy-executor-macros v0.8.0
+   Compiling embassy-embedded-hal v0.6.0
+   Compiling smart-leds v0.4.0
+   Compiling usb-device v0.3.3
+   Compiling picoserve_derive v0.3.0
+   Compiling kiln-hal v0.1.0 (/Users/quentin/Workspace/Perso/worktrees/pico-kiln/pi-worktree-9f1355bf-0c15-4296-9df6-bec02037a9d3-s0-0/rust/kiln-hal)
+   Compiling pio-parser v0.3.0
+   Compiling embedded-hal-nb v1.0.0
+   Compiling rand_core v0.6.4
+   Compiling kiln-core v0.1.0 (/Users/quentin/Workspace/Perso/worktrees/pico-kiln/pi-worktree-9f1355bf-0c15-4296-9df6-bec02037a9d3-s0-0/rust/kiln-core)
+   Compiling encode_unicode v0.3.6
+   Compiling sha2-const-stable v0.1.0
+   Compiling const-sha1 v0.3.0
+   Compiling rand_core v0.9.5
+   Compiling embassy-usb v0.6.0
+   Compiling cordyceps v0.3.5
+   Compiling picoserve v0.21.0
+   Compiling ssmarshal v1.0.0
+   Compiling half v2.7.1
+   Compiling usbd-hid v0.10.2
+   Compiling littlefs2-sys v0.4.1
+   Compiling cyw43 v0.7.0 (/Users/quentin/Workspace/Perso/worktrees/pico-kiln/pi-worktree-9f1355bf-0c15-4296-9df6-bec02037a9d3-s0-0/rust/kiln-firmware/vendor/cyw43)
+   Compiling littlefs2-core v0.1.3
+   Compiling kiln-log v0.1.0 (/Users/quentin/Workspace/Perso/worktrees/pico-kiln/pi-worktree-9f1355bf-0c15-4296-9df6-bec02037a9d3-s0-0/rust/kiln-log)
+   Compiling kiln-firmware v0.1.0 (/Users/quentin/Workspace/Perso/worktrees/pico-kiln/pi-worktree-9f1355bf-0c15-4296-9df6-bec02037a9d3-s0-0/rust/kiln-firmware)
+   Compiling kiln-control v0.1.0 (/Users/quentin/Workspace/Perso/worktrees/pico-kiln/pi-worktree-9f1355bf-0c15-4296-9df6-bec02037a9d3-s0-0/rust/kiln-control)
+   Compiling leasehund v0.8.1
+   Compiling static_cell v2.1.1
+   Compiling sntpc v0.11.0
+   Compiling embedded-hal-bus v0.3.0
+   Compiling littlefs2 v0.8.1
+   Compiling kiln-app v0.1.0 (/Users/quentin/Workspace/Perso/worktrees/pico-kiln/pi-worktree-9f1355bf-0c15-4296-9df6-bec02037a9d3-s0-0/rust/kiln-app)
+   Compiling pio-proc v0.3.0
+   Compiling pio v0.3.0
+   Compiling cyw43-pio v0.10.0
+    Finished `release` profile [optimized] target(s) in 36.13s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1, ssmarshal v1.0.0
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+    Analyzing target/thumbv8m.main-none-eabihf/release/kiln-firmware
+
+ File  .text     Size Crate
+ 6.1%  18.1%  73.0KiB embassy_executor
+ 5.5%  16.2%  65.3KiB std
+ 4.6%  13.5%  54.7KiB picoserve
+ 4.6%  13.5%  54.6KiB kiln_app
+ 4.0%  11.8%  47.7KiB kiln_firmware
+ 3.0%   8.9%  35.8KiB cyw43
+ 1.6%   4.9%  19.6KiB [Unknown]
+ 1.4%   4.0%  16.4KiB smoltcp
+ 0.6%   1.7%   6.8KiB kiln_control
+ 0.5%   1.3%   5.4KiB embassy_net
+ 0.3%   0.9%   3.7KiB littlefs2_sys
+ 0.3%   0.9%   3.6KiB littlefs2
+ 0.2%   0.7%   2.7KiB heapless
+ 0.2%   0.7%   2.7KiB embassy_rp
+ 0.2%   0.6%   2.2KiB leasehund
+ 0.2%   0.5%   2.0KiB embassy_sync
+ 0.1%   0.4%   1.6KiB cyw43_pio
+ 0.1%   0.4%   1.5KiB embedded_io_async
+ 0.1%   0.3%   1.0KiB kiln_core
+ 0.1%   0.2%     652B tinyrlibc
+ 0.1%   0.2%     630B embedded_hal_bus
+ 0.0%   0.1%     408B pio_core
+ 0.0%   0.1%     406B version_check
+ 0.0%   0.1%     394B embassy_time
+ 0.0%   0.1%     366B darling_core
+ 0.0%   0.1%     262B log
+ 0.0%   0.0%     198B kiln_hal
+ 0.0%   0.0%     120B embassy_net_driver_channel
+ 0.0%   0.0%      96B static_cell
+ 0.0%   0.0%      90B __rustc
+ 0.0%   0.0%     164B And 3 more crates. Use -n N to show more.
+33.9% 100.0% 404.3KiB .text section size, the file size is 1.2MiB
+
+Note: numbers above are a result of guesswork. They are not 100% correct and never will be.

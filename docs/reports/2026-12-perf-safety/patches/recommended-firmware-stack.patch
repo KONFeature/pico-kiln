@@ -1,0 +1,563 @@
+diff --git a/rust/kiln-app/src/api.rs b/rust/kiln-app/src/api.rs
+index 78a9655..b8048a3 100644
+--- a/rust/kiln-app/src/api.rs
++++ b/rust/kiln-app/src/api.rs
+@@ -100,6 +100,18 @@ pub fn safe_filename(filename: &str) -> bool {
+         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+ }
+ 
++/// Whether the raw (still percent-encoded) request path of a file route,
++/// `/api/files/<dir>/<file>`, names a valid directory and a safe filename. Lets the
++/// upload extractor refuse a bad target BEFORE it stages a single byte to flash
++/// (it runs ahead of the handler's `file_guard`). Stricter than the handler's check
++/// on purpose: it tests the *encoded* text, and `%` is not in the filename allowlist.
++pub fn upload_target_valid(encoded_path: &str) -> bool {
++    let mut segments = encoded_path.rsplit('/');
++    let file = segments.next().unwrap_or("");
++    let dir = segments.next().unwrap_or("");
++    Directory::parse(dir).is_some() && safe_filename(file)
++}
++
+ /// Whether file operations are permitted — only while IDLE (`check_idle_state`).
+ pub fn file_ops_allowed(state: kiln_core::state::KilnState) -> bool {
+     state == kiln_core::state::KilnState::Idle
+@@ -277,6 +289,18 @@ mod tests {
+     use super::*;
+     use kiln_core::state::KilnState;
+ 
++    #[test]
++    fn upload_target_checks_dir_and_name() {
++        assert!(upload_target_valid("/api/files/profiles/cone6.json"));
++        assert!(upload_target_valid("/api/files/logs/a_b-1.csv"));
++        assert!(!upload_target_valid("/api/files/etc/cone6.json"));
++        assert!(!upload_target_valid("/api/files/profiles/.hidden"));
++        assert!(!upload_target_valid("/api/files/profiles/..%2fx"));
++        assert!(!upload_target_valid("/api/files/profiles/"));
++        assert!(!upload_target_valid("/api/files/profiles/a b.json"));
++        assert!(!upload_target_valid("cone6.json"));
++    }
++
+     #[test]
+     fn safe_filename_blocks_traversal() {
+         assert!(safe_filename("cone6.json"));
+diff --git a/rust/kiln-app/src/logging.rs b/rust/kiln-app/src/logging.rs
+index 45dab38..9edf16e 100644
+--- a/rust/kiln-app/src/logging.rs
++++ b/rust/kiln-app/src/logging.rs
+@@ -164,31 +164,9 @@ pub(crate) async fn flush_and_wait() {
+     FLUSH_DONE.wait().await;
+ }
+ 
+-/// Take and clear the pending CSV rows into `scratch` for a flush. Returns the
+-/// filename if there were rows to write. The caller MUST NOT clear on a failed
+-/// write — see [`csv_clear_pending`]. Copies under the lock (no `.await`), so the
+-/// CSV task cannot interleave between this and a later [`csv_clear_pending`].
+-fn csv_take_into(scratch: &mut heapless::String<CSV_BUF_CAP>, name: &mut heapless::String<CSV_NAME_CAP>) -> bool {
+-    scratch.clear();
+-    let has_rows = CSV_PENDING.lock(|b| {
+-        let b = b.borrow();
+-        let _ = scratch.push_str(b.as_str());
+-        !b.is_empty()
+-    });
+-    if has_rows {
+-        CSV_NAME.lock(|n| {
+-            name.clear();
+-            let _ = name.push_str(n.borrow().as_str());
+-        });
+-    }
+-    has_rows
+-}
+-
+-/// Clear the pending CSV rows after a successful flush. Safe to call only when no
+-/// `.await` has run since [`csv_take_into`] (so no new rows have been pushed).
+-fn csv_clear_pending() {
+-    CSV_PENDING.lock(|b| b.borrow_mut().clear());
+-    // A successful drain re-arms the drop warning for any later low-space episode.
++/// Clear the pending CSV rows after a successful flush and re-arm the drop
++/// warning for any later low-space episode.
++fn csv_after_flush_ok() {
+     CSV_DROP_WARNED.store(false, Ordering::Relaxed);
+ }
+ 
+@@ -338,47 +316,58 @@ fn parse_suffix(name: &str) -> Option<u32> {
+ /// cleared (diagnostic data, droppable, and clearing prevents it wedging on a
+ /// failed write).
+ ///
+-/// All synchronous: no `.await` runs between [`csv_take_into`] and [`csv_clear_pending`],
+-/// so the CSV task cannot push a row in between and lose it to the clear.
++/// The CSV rows are written straight out of [`CSV_PENDING`] (no 8 KiB scratch
++/// copy): the whole function is synchronous and `CSV_PENDING` is Core-0 /
++/// thread-mode only, so the CSV task cannot push a row while the borrow is held.
+ fn flush_all(
+     storage: &'static dyn Storage,
+     suffix: u32,
+     diag_buf: &mut heapless::String<DIAG_BUF_CAP>,
+     active_size: &mut u32,
+-    csv_scratch: &mut heapless::String<CSV_BUF_CAP>,
+     csv_name: &mut heapless::String<CSV_NAME_CAP>,
+ ) {
+-    let has_csv = csv_take_into(csv_scratch, csv_name);
+     let write_diag = !diag_buf.is_empty();
+     let diag_len = diag_buf.len() as u32;
+     let diag_name_s = diag_name(suffix);
+ 
+-    // Scoped so `writes` (which borrows the buffers) is dropped — releasing those
+-    // borrows — before the post-write `diag_buf.clear()` / accounting below.
+-    let ok = {
+-        let mut writes: heapless::Vec<BatchWrite, 2> = heapless::Vec::new();
++    let (has_csv, ok) = CSV_PENDING.lock(|pending| {
++        let has_csv = !pending.borrow().is_empty();
+         if has_csv {
+-            let _ = writes.push(BatchWrite {
+-                dir: Directory::Logs,
+-                name: csv_name.as_str(),
+-                bytes: csv_scratch.as_bytes(),
+-                create: false,
++            CSV_NAME.lock(|n| {
++                csv_name.clear();
++                let _ = csv_name.push_str(n.borrow().as_str());
+             });
+         }
+-        if write_diag {
+-            let _ = writes.push(BatchWrite {
+-                dir: Directory::Diag,
+-                name: diag_name_s.as_str(),
+-                bytes: diag_buf.as_bytes(),
+-                create: false,
+-            });
++        let ok = {
++            let pending = pending.borrow();
++            let mut writes: heapless::Vec<BatchWrite, 2> = heapless::Vec::new();
++            if has_csv {
++                let _ = writes.push(BatchWrite {
++                    dir: Directory::Logs,
++                    name: csv_name.as_str(),
++                    bytes: pending.as_bytes(),
++                    create: false,
++                });
++            }
++            if write_diag {
++                let _ = writes.push(BatchWrite {
++                    dir: Directory::Diag,
++                    name: diag_name_s.as_str(),
++                    bytes: diag_buf.as_bytes(),
++                    create: false,
++                });
++            }
++            !writes.is_empty() && storage.write_batch(&writes).is_ok()
++        };
++        if ok && has_csv {
++            pending.borrow_mut().clear();
+         }
+-        !writes.is_empty() && storage.write_batch(&writes).is_ok()
+-    };
++        (has_csv, ok)
++    });
+ 
+     if ok {
+         if has_csv {
+-            csv_clear_pending();
++            csv_after_flush_ok();
+         }
+         if write_diag {
+             *active_size += diag_len;
+@@ -550,7 +539,6 @@ pub async fn flash_flush_task(storage: &'static dyn Storage, clock: &'static dyn
+ 
+     // --- Flush loop ----------------------------------------------------------
+     let mut diag_buf = heapless::String::<DIAG_BUF_CAP>::new();
+-    let mut csv_scratch = heapless::String::<CSV_BUF_CAP>::new();
+     let mut csv_name = heapless::String::<CSV_NAME_CAP>::new();
+     // Monotonic anchor for the periodic cadence. The timeout each iteration is the
+     // *remaining* time to the next due flush (not a fresh interval), so a steady
+@@ -611,7 +599,6 @@ pub async fn flash_flush_task(storage: &'static dyn Storage, clock: &'static dyn
+                 suffix,
+                 &mut diag_buf,
+                 &mut active_size,
+-                &mut csv_scratch,
+                 &mut csv_name,
+             );
+             last_flush = Instant::now();
+diff --git a/rust/kiln-app/src/server.rs b/rust/kiln-app/src/server.rs
+index 7a2279b..5287a6c 100644
+--- a/rust/kiln-app/src/server.rs
++++ b/rust/kiln-app/src/server.rs
+@@ -918,7 +918,14 @@ mod web {
+         let directory = match file_guard(&state, &dir, Some(&file)) {
+             Ok(d) => d,
+             Err(resp) => {
+-                state.storage.upload_abort();
++                // Only a fully staged upload (`Ok`) leaves a scratch file behind; every
++                // other outcome either never began or already aborted. Aborting here
++                // unconditionally cost an SSR-pausing flash window per rejected PUT —
++                // including mid-firing, which `Upload::from_request` refuses precisely
++                // to avoid.
++                if matches!(upload.outcome, UploadOutcome::Ok(_)) {
++                    state.storage.upload_abort();
++                }
+                 return resp;
+             }
+         };
+@@ -956,6 +963,10 @@ mod web {
+                 StatusCode::FORBIDDEN,
+                 "File operations not allowed while kiln is active. Stop the kiln first.",
+             ),
++            UploadOutcome::BadTarget => ApiResponse::error(
++                StatusCode::BAD_REQUEST,
++                "Invalid filename: use only letters, numbers, dot, dash, underscore",
++            ),
+         }
+     }
+ 
+@@ -1519,6 +1530,8 @@ mod web {
+         WriteFailed,
+         /// Rejected before streaming: file ops are idle-only.
+         NotIdle,
++        /// Rejected before streaming: the target directory / filename is invalid.
++        BadTarget,
+     }
+ 
+     /// A streamed file upload (`handle_api_files_upload`): the body is written to
+@@ -1550,6 +1563,13 @@ mod web {
+                     outcome: UploadOutcome::NotIdle,
+                 });
+             }
++            // Refuse a bad target before any byte reaches flash (this extractor runs
++            // ahead of the handler's `file_guard`).
++            if !api::upload_target_valid(parts.path().encoded()) {
++                return Ok(Upload {
++                    outcome: UploadOutcome::BadTarget,
++                });
++            }
+             let outcome = match api::validate_upload_size(content_length) {
+                 api::UploadSize::Missing => UploadOutcome::Missing,
+                 api::UploadSize::TooLarge => UploadOutcome::TooLarge,
+diff --git a/rust/kiln-control/src/controller.rs b/rust/kiln-control/src/controller.rs
+index db56cb1..e200d6e 100644
+--- a/rust/kiln-control/src/controller.rs
++++ b/rust/kiln-control/src/controller.rs
+@@ -215,7 +215,9 @@ where
+ 
+         self.state.ssr_output = ssr_output;
+         self.ssr_sched.set_output(ssr_output);
+-        if self.state.state == KilnState::Error {
++        // COMPLETE also de-energises now: the duty is LOCKED per cycle, so without
++        // this the relay keeps heating for the rest of the SSR cycle (up to 20 s).
++        if matches!(self.state.state, KilnState::Error | KilnState::Complete) {
+             self.ssr_sched.force_off();
+             let _ = self.ssr_out.force_off();
+         }
+@@ -334,6 +336,15 @@ where
+         Ok(on)
+     }
+ 
++    /// Apply a command between outer ticks (the async runner calls this from the
++    /// SSR sub-tick loop the moment a command arrives, so a Stop/Shutdown takes
++    /// effect within one sub-tick instead of waiting for the next 1 s `iterate`).
++    /// Same handler `iterate` runs first thing each tick; does not read the sensor,
++    /// feed the watchdog or advance the PID.
++    pub fn apply_command(&mut self, cmd: Command, now_ms: u64, wall_s: i64) {
++        self.handle_command(cmd, now_ms, wall_s);
++    }
++
+     /// Immediately de-energise the relay(s) and zero the duty — the EMERGENCY
+     /// path (sensor fault, over-temp, stop). Zeroing the schedule keeps the
+     /// relay off until a fresh `set_output`.
+diff --git a/rust/kiln-control/src/lib.rs b/rust/kiln-control/src/lib.rs
+index 0f2d807..b53350a 100644
+--- a/rust/kiln-control/src/lib.rs
++++ b/rust/kiln-control/src/lib.rs
+@@ -321,6 +321,68 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn completing_a_profile_de_energises_the_relay_immediately() {
++        // The SSR duty is latched per cycle; without an explicit force-off the relay
++        // keeps its locked duty for the rest of the 20 s cycle after COMPLETE.
++        let mut c = new_controller();
++        let profile = Profile::new(&[Step::hold(500.0, 30.0)]).unwrap();
++        c.iterate(None, 0, 0);
++        c.iterate(
++            Some(Command::RunProfile {
++                profile: name("x.json"),
++                parsed: profile,
++            }),
++            1_000,
++            1,
++        );
++        // Sensor stuck at 25 C under a 500 C hold => PID saturated at 100 %.
++        let mut now = 1_000u64;
++        let mut completed_at = None;
++        for _ in 0..60 {
++            now += 1_000;
++            c.iterate(None, now, (now / 1000) as i64);
++            for s in 0..10u64 {
++                let on = c.ssr_subtick(now + s * 100).unwrap();
++                if let Some(t) = completed_at {
++                    assert!(
++                        !on || now + s * 100 <= t,
++                        "relay still ON {} ms after COMPLETE",
++                        now + s * 100 - t
++                    );
++                }
++            }
++            if completed_at.is_none() && c.state() == KilnState::Complete {
++                completed_at = Some(now);
++            }
++        }
++        assert!(completed_at.is_some(), "profile must complete");
++    }
++
++    #[test]
++    fn stop_applied_between_ticks_de_energises_before_the_next_iterate() {
++        let mut c = new_controller();
++        let profile = Profile::new(&[Step::ramp(1200.0, Some(10_000.0), None)]).unwrap();
++        c.iterate(None, 500, 0);
++        c.iterate(
++            Some(Command::RunProfile {
++                profile: name("glaze.json"),
++                parsed: profile,
++            }),
++            1_000,
++            1,
++        );
++        c.iterate(None, 2_000, 2);
++        assert!(c.ssr_subtick(21_000).unwrap(), "relay ON at high duty");
++
++        // 300 ms after the last outer tick, 700 ms before the next one.
++        let off_before = c.ssr().force_off_count;
++        c.apply_command(Command::Stop, 21_300, 21);
++        assert_eq!(c.state(), KilnState::Idle);
++        assert!(c.ssr().force_off_count > off_before);
++        assert!(!c.ssr_subtick(21_400).unwrap(), "relay stays OFF at the next sub-tick");
++    }
++
+     #[test]
+     fn scheduled_profile_fires_when_due() {
+         let mut c = new_controller();
+diff --git a/rust/kiln-core/src/pid.rs b/rust/kiln-core/src/pid.rs
+index 44bf76b..e10de0b 100644
+--- a/rust/kiln-core/src/pid.rs
++++ b/rust/kiln-core/src/pid.rs
+@@ -16,6 +16,11 @@
+ /// libm-free for `no_std`.
+ #[inline]
+ fn clamp(x: f32, lo: f32, hi: f32) -> f32 {
++    // NaN fails every comparison below and would fall through to `hi` (full
++    // power). Fail safe: a non-number is "no heat".
++    if x.is_nan() {
++        return lo;
++    }
+     let m = if x < hi { x } else { hi }; // min(x, hi)
+     if m > lo {
+         m
+diff --git a/rust/kiln-core/src/state.rs b/rust/kiln-core/src/state.rs
+index 9f448e8..6d9c7fe 100644
+--- a/rust/kiln-core/src/state.rs
++++ b/rust/kiln-core/src/state.rs
+@@ -318,7 +318,10 @@ impl KilnController {
+     pub fn update(&mut self, current_temp: f32, now_ms: i64) -> f32 {
+         self.current_temp = current_temp;
+ 
+-        if current_temp > self.cfg.max_temp {
++        // Written as the negated "within limit" so NaN (current_temp or max_temp)
++        // trips the cutoff instead of silently disabling it.
++        #[allow(clippy::neg_cmp_op_on_partial_ord)]
++        if !(current_temp <= self.cfg.max_temp) {
+             self.set_error(KilnError::MaxTempExceeded {
+                 temp: current_temp,
+                 max: self.cfg.max_temp,
+diff --git a/rust/kiln-core/src/temp_filter.rs b/rust/kiln-core/src/temp_filter.rs
+index 0b148f5..5e4aa83 100644
+--- a/rust/kiln-core/src/temp_filter.rs
++++ b/rust/kiln-core/src/temp_filter.rs
+@@ -81,6 +81,9 @@ impl<const CAP: usize> TempFilter<CAP> {
+         }
+ 
+         let temp = raw + self.offset;
++        if !temp.is_finite() {
++            return self.fault(); // offset overflow / NaN: never feed it to the PID
++        }
+         self.push_sample(temp);
+         let filtered = self.median();
+ 
+diff --git a/rust/kiln-core/tests/sa_nan.rs b/rust/kiln-core/tests/sa_nan.rs
+new file mode 100644
+index 0000000..42d426c
+--- /dev/null
++++ b/rust/kiln-core/tests/sa_nan.rs
+@@ -0,0 +1,48 @@
++//! SA (safety audit): NaN / non-finite propagation through the PID clamp and the
++//! over-temperature cutoff. Each test states the SAFE behaviour; a failure is a gap.
++use kiln_core::pid::Pid;
++use kiln_core::state::{ControllerConfig, KilnController, KilnState};
++
++fn pid() -> Pid {
++    Pid::new(25.0, 0.14, 160.0, 0.0, 100.0)
++}
++
++#[test]
++fn sa_pid_nan_setpoint_must_not_command_full_power() {
++    let mut p = pid();
++    let out = p.update(f32::NAN, 25.0, 1_000);
++    assert!(out.is_finite() && out <= 0.0, "NaN setpoint -> output {out} (want 0)");
++}
++
++#[test]
++fn sa_pid_nan_measurement_must_not_command_full_power() {
++    let mut p = pid();
++    let out = p.update(100.0, f32::NAN, 1_000);
++    assert!(out.is_finite() && out <= 0.0, "NaN measurement -> output {out} (want 0)");
++}
++
++#[test]
++fn sa_pid_inf_gain_times_zero_error_is_nan_full_power() {
++    // kp = +inf (e.g. config "PID_KP_BASE": 1e999) with error exactly 0.
++    let mut p = Pid::new(f32::INFINITY, 0.0, 0.0, 0.0, 100.0);
++    let out = p.update(100.0, 100.0, 1_000);
++    assert!(out.is_finite() && out <= 0.0, "inf*0 -> output {out} (want 0)");
++}
++
++#[test]
++fn sa_nan_max_temp_must_not_disable_cutoff() {
++    let cfg = ControllerConfig { max_temp: f32::NAN, ..ControllerConfig::default() };
++    let mut k = KilnController::new(cfg);
++    k.update(1450.0, 1_000);
++    assert_eq!(k.state, KilnState::Error, "NaN MAX_TEMP: 1450 C did not trip the cutoff");
++}
++
++#[test]
++fn sa_neg_inf_filtered_temp_blind_heat() {
++    // THERMOCOUPLE_OFFSET = -1e999 makes every reading -inf: cutoff can never trip
++    // and the PID sees an infinite error.
++    use kiln_core::temp_filter::TempFilter;
++    let mut f = TempFilter::<8>::new(f32::NEG_INFINITY, 3);
++    let t = f.push_reading(100.0);
++    assert!(t.is_err() || t.unwrap().is_finite(), "filter returned {:?}", t);
++}
+diff --git a/rust/kiln-firmware/Cargo.toml b/rust/kiln-firmware/Cargo.toml
+index 87402fd..03412a6 100644
+--- a/rust/kiln-firmware/Cargo.toml
++++ b/rust/kiln-firmware/Cargo.toml
+@@ -18,7 +18,7 @@ kiln-control = { path = "../kiln-control" }
+ kiln-app = { path = "../kiln-app", features = ["embassy"] }
+ # `log` facade for the few boot-path diagnostics emitted here (routes to the
+ # global logger kiln-app installs → /api/logs ring + flash).
+-log = "0.4"
++log = { version = "0.4", features = ["release_max_level_info"] }
+ 
+ # embassy-executor 0.10 renamed the arch selector from `arch-cortex-m` to
+ # `platform-cortex-m`.
+@@ -31,7 +31,7 @@ embassy-sync = "0.8"
+ embassy-net = { version = "0.9", features = ["tcp", "udp", "dns", "dhcpv4", "medium-ethernet", "proto-ipv4", "log"] }
+ embassy-futures = "0.1"
+ 
+-cyw43 = { version = "0.7", features = ["firmware-logs", "log"] }
++cyw43 = { version = "0.7", features = ["log"] }
+ cyw43-pio = "0.10"
+ 
+ picoserve = { version = "0.21", features = ["embassy", "log"] }
+diff --git a/rust/kiln-firmware/src/dhcp.rs b/rust/kiln-firmware/src/dhcp.rs
+index ea713f9..8f5788e 100644
+--- a/rust/kiln-firmware/src/dhcp.rs
++++ b/rust/kiln-firmware/src/dhcp.rs
+@@ -16,7 +16,7 @@ use leasehund::DhcpServer;
+ /// Serve DHCP forever on `stack`. `gateway` is this device's IP on the link (also
+ /// advertised as router *and* DNS — harmless, the UI is reached by IP since there
+ /// is no captive portal); leases are handed from `pool_start`..=`pool_end`.
+-#[embassy_executor::task(pool_size = 2)]
++#[embassy_executor::task(pool_size = if crate::USE_USB_NCM { 2 } else { 1 })]
+ pub async fn dhcp_server_task(
+     stack: Stack<'static>,
+     gateway: Ipv4Addr,
+diff --git a/rust/kiln-firmware/src/flash_handshake.rs b/rust/kiln-firmware/src/flash_handshake.rs
+index 7aa63b5..d9baa11 100644
+--- a/rust/kiln-firmware/src/flash_handshake.rs
++++ b/rust/kiln-firmware/src/flash_handshake.rs
+@@ -97,8 +97,17 @@ pub fn pause_requested() -> bool {
+     FLASH_LOCK.load(Ordering::Acquire) == REQUEST
+ }
+ 
++/// Longest Core 1 keeps feeding the watchdog while parked. A real flash op
++/// (page program ~1 ms, 4 KiB sector erase ~50-400 ms, even a multi-sector
++/// littlefs compaction) is far below this; if Core 0 has not released by then it
++/// is wedged between `request_pause` and `release`, and feeding on would leave
++/// the kiln parked (SSR off, firing dead) forever with the watchdog satisfied.
++/// After the bound Core 1 stops feeding and the watchdog resets the chip.
++const PARK_FEED_LIMIT_US: u32 = 3_000_000;
++
+ /// Core 1: publish [`PARKED`] and spin until Core 0 signals [`IDLE`], feeding the
+-/// watchdog through `raw_feed` so the chip is not reset during the write.
++/// watchdog through `raw_feed` so the chip is not reset during the write — for at
++/// most [`PARK_FEED_LIMIT_US`], after which the feed stops (watchdog reset).
+ ///
+ /// MUST be RAM-resident: it executes while flash (XIP) is disabled. `raw_feed`
+ /// must likewise touch only registers/RAM. The caller must have de-energised the
+@@ -107,8 +116,12 @@ pub fn pause_requested() -> bool {
+ #[inline(never)]
+ pub fn park_until_idle(mut raw_feed: impl FnMut()) {
+     FLASH_LOCK.store(PARKED, Ordering::Release);
++    // Free-running 1 MHz TIMER0 low word: a single register read, RAM/XIP-safe.
++    let t0 = rp_pac::TIMER0.timerawl().read();
+     while FLASH_LOCK.load(Ordering::Acquire) != IDLE {
+-        raw_feed();
++        if rp_pac::TIMER0.timerawl().read().wrapping_sub(t0) < PARK_FEED_LIMIT_US {
++            raw_feed();
++        }
+         core::hint::spin_loop();
+     }
+ }
+diff --git a/rust/kiln-firmware/src/main.rs b/rust/kiln-firmware/src/main.rs
+index be8c532..543a5ab 100644
+--- a/rust/kiln-firmware/src/main.rs
++++ b/rust/kiln-firmware/src/main.rs
+@@ -23,7 +23,7 @@
+ #![no_main]
+ 
+ use embassy_executor::Executor;
+-use embassy_futures::select::select;
++use embassy_futures::select::{select, select3};
+ use embassy_rp::gpio::{Level, Output};
+ use embassy_rp::multicore::{spawn_core1, Stack};
+ use embassy_rp::Peri;
+@@ -60,6 +60,11 @@ static READY: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+ /// MSPLIM guard trip) and jumped +3 KiB mid-run — too thin for the safety-critical
+ /// control core. Cost: +8 KiB `.bss`, taken from Core 0's ~60 KiB stack headroom.
+ /// See PICOSERVE_RAM.md ("MEASURED — real high-water").
++/// USB-NCM wired interface switch (see the note in `core0_main`). Module-level so
++/// `dhcp_server_task`'s `pool_size` can follow it: with USB off only the SoftAP ever
++/// runs a DHCP server, so the second pool slot would be dead `.bss`.
++pub(crate) const USE_USB_NCM: bool = false;
++
+ const CORE1_STACK_BYTES: u32 = 16384;
+ static CORE1_STACK: StaticCell<Stack<{ CORE1_STACK_BYTES as usize }>> = StaticCell::new();
+ static EXECUTOR1: StaticCell<Executor> = StaticCell::new();
+@@ -307,12 +312,19 @@ async fn control_task(
+             // flash (PAUSE_WAKE) instead of only noticing at the next sub-tick
+             // boundary — collapses Core 0's busy-spin in `request_pause` from up
+             // to ~sub_ms down to the flash-op time itself.
+-            let _ = select(
++            let _ = select3(
+                 Timer::after(Duration::from_millis(sub_ms)),
+                 flash_handshake::PAUSE_WAKE.wait(),
++                commands.ready_to_receive(),
+             )
+             .await;
+ 
++            // Apply commands the moment they arrive (Stop/Shutdown within one
++            // sub-tick, not at the next 1 s outer tick).
++            while let Ok(cmd) = commands.try_receive() {
++                controller.apply_command(cmd, Instant::now().as_millis(), NtpClock::unix_seconds_i64());
++            }
++
+             // Flash handshake: if Core 0 is about to program flash, de-energise
+             // the SSR now (flash still live) and park in RAM until it is done.
+             // `pause_ssr_off` (NOT `force_ssr_off`): only the pins are dropped;
+@@ -428,7 +440,6 @@ async fn core0_main(
+     // turn USB off so all reclaimed RAM goes to the stack. Flip back to `true` only
+     // after confirming the larger `.bss` still clears the serve-poll peak (and
+     // restore WEB_TASK_POOL_TOTAL = WEB_TASK_POOL_SIZE + SECONDARY_WEB_WORKERS).
+-    const USE_USB_NCM: bool = false;
+     if USE_USB_NCM {
+         // Comes up whenever the cable is enumerated, serving the same router as WiFi,
+         // so config + files + logs are reachable over USB regardless of WiFi/Core 1.

@@ -1,0 +1,137 @@
+diff --git a/rust/kiln-app/src/logging.rs b/rust/kiln-app/src/logging.rs
+index 45dab38..9edf16e 100644
+--- a/rust/kiln-app/src/logging.rs
++++ b/rust/kiln-app/src/logging.rs
+@@ -164,31 +164,9 @@ pub(crate) async fn flush_and_wait() {
+     FLUSH_DONE.wait().await;
+ }
+ 
+-/// Take and clear the pending CSV rows into `scratch` for a flush. Returns the
+-/// filename if there were rows to write. The caller MUST NOT clear on a failed
+-/// write — see [`csv_clear_pending`]. Copies under the lock (no `.await`), so the
+-/// CSV task cannot interleave between this and a later [`csv_clear_pending`].
+-fn csv_take_into(scratch: &mut heapless::String<CSV_BUF_CAP>, name: &mut heapless::String<CSV_NAME_CAP>) -> bool {
+-    scratch.clear();
+-    let has_rows = CSV_PENDING.lock(|b| {
+-        let b = b.borrow();
+-        let _ = scratch.push_str(b.as_str());
+-        !b.is_empty()
+-    });
+-    if has_rows {
+-        CSV_NAME.lock(|n| {
+-            name.clear();
+-            let _ = name.push_str(n.borrow().as_str());
+-        });
+-    }
+-    has_rows
+-}
+-
+-/// Clear the pending CSV rows after a successful flush. Safe to call only when no
+-/// `.await` has run since [`csv_take_into`] (so no new rows have been pushed).
+-fn csv_clear_pending() {
+-    CSV_PENDING.lock(|b| b.borrow_mut().clear());
+-    // A successful drain re-arms the drop warning for any later low-space episode.
++/// Clear the pending CSV rows after a successful flush and re-arm the drop
++/// warning for any later low-space episode.
++fn csv_after_flush_ok() {
+     CSV_DROP_WARNED.store(false, Ordering::Relaxed);
+ }
+ 
+@@ -338,47 +316,58 @@ fn parse_suffix(name: &str) -> Option<u32> {
+ /// cleared (diagnostic data, droppable, and clearing prevents it wedging on a
+ /// failed write).
+ ///
+-/// All synchronous: no `.await` runs between [`csv_take_into`] and [`csv_clear_pending`],
+-/// so the CSV task cannot push a row in between and lose it to the clear.
++/// The CSV rows are written straight out of [`CSV_PENDING`] (no 8 KiB scratch
++/// copy): the whole function is synchronous and `CSV_PENDING` is Core-0 /
++/// thread-mode only, so the CSV task cannot push a row while the borrow is held.
+ fn flush_all(
+     storage: &'static dyn Storage,
+     suffix: u32,
+     diag_buf: &mut heapless::String<DIAG_BUF_CAP>,
+     active_size: &mut u32,
+-    csv_scratch: &mut heapless::String<CSV_BUF_CAP>,
+     csv_name: &mut heapless::String<CSV_NAME_CAP>,
+ ) {
+-    let has_csv = csv_take_into(csv_scratch, csv_name);
+     let write_diag = !diag_buf.is_empty();
+     let diag_len = diag_buf.len() as u32;
+     let diag_name_s = diag_name(suffix);
+ 
+-    // Scoped so `writes` (which borrows the buffers) is dropped — releasing those
+-    // borrows — before the post-write `diag_buf.clear()` / accounting below.
+-    let ok = {
+-        let mut writes: heapless::Vec<BatchWrite, 2> = heapless::Vec::new();
++    let (has_csv, ok) = CSV_PENDING.lock(|pending| {
++        let has_csv = !pending.borrow().is_empty();
+         if has_csv {
+-            let _ = writes.push(BatchWrite {
+-                dir: Directory::Logs,
+-                name: csv_name.as_str(),
+-                bytes: csv_scratch.as_bytes(),
+-                create: false,
++            CSV_NAME.lock(|n| {
++                csv_name.clear();
++                let _ = csv_name.push_str(n.borrow().as_str());
+             });
+         }
+-        if write_diag {
+-            let _ = writes.push(BatchWrite {
+-                dir: Directory::Diag,
+-                name: diag_name_s.as_str(),
+-                bytes: diag_buf.as_bytes(),
+-                create: false,
+-            });
++        let ok = {
++            let pending = pending.borrow();
++            let mut writes: heapless::Vec<BatchWrite, 2> = heapless::Vec::new();
++            if has_csv {
++                let _ = writes.push(BatchWrite {
++                    dir: Directory::Logs,
++                    name: csv_name.as_str(),
++                    bytes: pending.as_bytes(),
++                    create: false,
++                });
++            }
++            if write_diag {
++                let _ = writes.push(BatchWrite {
++                    dir: Directory::Diag,
++                    name: diag_name_s.as_str(),
++                    bytes: diag_buf.as_bytes(),
++                    create: false,
++                });
++            }
++            !writes.is_empty() && storage.write_batch(&writes).is_ok()
++        };
++        if ok && has_csv {
++            pending.borrow_mut().clear();
+         }
+-        !writes.is_empty() && storage.write_batch(&writes).is_ok()
+-    };
++        (has_csv, ok)
++    });
+ 
+     if ok {
+         if has_csv {
+-            csv_clear_pending();
++            csv_after_flush_ok();
+         }
+         if write_diag {
+             *active_size += diag_len;
+@@ -550,7 +539,6 @@ pub async fn flash_flush_task(storage: &'static dyn Storage, clock: &'static dyn
+ 
+     // --- Flush loop ----------------------------------------------------------
+     let mut diag_buf = heapless::String::<DIAG_BUF_CAP>::new();
+-    let mut csv_scratch = heapless::String::<CSV_BUF_CAP>::new();
+     let mut csv_name = heapless::String::<CSV_NAME_CAP>::new();
+     // Monotonic anchor for the periodic cadence. The timeout each iteration is the
+     // *remaining* time to the next due flush (not a fresh interval), so a steady
+@@ -611,7 +599,6 @@ pub async fn flash_flush_task(storage: &'static dyn Storage, clock: &'static dyn
+                 suffix,
+                 &mut diag_buf,
+                 &mut active_size,
+-                &mut csv_scratch,
+                 &mut csv_name,
+             );
+             last_flush = Instant::now();

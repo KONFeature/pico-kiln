@@ -1,0 +1,207 @@
+diff --git a/rust/kiln-sim/examples/cl_bench.rs b/rust/kiln-sim/examples/cl_bench.rs
+new file mode 100644
+index 0000000..2db858e
+--- /dev/null
++++ b/rust/kiln-sim/examples/cl_bench.rs
+@@ -0,0 +1,107 @@
++//! TEMPORARY control-loop bench (CL lane). std::time::Instant loops.
++use std::hint::black_box;
++use std::mem::size_of;
++use std::time::Instant;
++
++use kiln_control::mock::{CountingWatchdog, MockSensor, MockSsr};
++use kiln_control::{ControlParams, Controller, ScheduledItem};
++use kiln_core::gain_schedule::{GainSchedule, Gains};
++use kiln_core::pid::Pid;
++use kiln_core::profile::{Profile, Step};
++use kiln_core::protocol::{Command, ProfileName, Status};
++use kiln_core::rate_monitor::TempHistory;
++use kiln_core::ssr_schedule::SsrSchedule;
++use kiln_core::state::{ControllerConfig, KilnController};
++use kiln_core::temp_filter::TempFilter;
++
++fn bench<F: FnMut(u64)>(name: &str, iters: u64, mut f: F) {
++    for i in 0..iters / 10 {
++        f(i);
++    }
++    let mut best = f64::MAX;
++    for _ in 0..7 {
++        let t = Instant::now();
++        for i in 0..iters {
++            f(i);
++        }
++        let ns = t.elapsed().as_nanos() as f64 / iters as f64;
++        if ns < best {
++            best = ns;
++        }
++    }
++    println!("{name:<40} {best:>9.1} ns/call");
++}
++
++fn main() {
++    println!("sizeof Status={} Command={} Profile={} ScheduledItem={} ControlParams={} KilnController={} Pid={} TempFilter<8>={} SsrSchedule={} GainSchedule={} TempHistory<60>={} Controller<Mock>={}",
++        size_of::<Status>(), size_of::<Command>(), size_of::<Profile>(), size_of::<ScheduledItem>(),
++        size_of::<ControlParams>(), size_of::<KilnController>(), size_of::<Pid>(),
++        size_of::<TempFilter<8>>(), size_of::<SsrSchedule>(), size_of::<GainSchedule>(),
++        size_of::<TempHistory<60>>(),
++        size_of::<Controller<MockSensor, MockSsr, CountingWatchdog>>());
++    println!("sizeof Option<Status>={} Option<Command>={}", size_of::<Option<Status>>(), size_of::<Option<Command>>());
++
++    let iters = 200_000;
++    // --- modules
++    let mut pid = Pid::new(25.0, 0.14, 160.0, 0.0, 100.0);
++    bench("Pid::update", iters, |i| {
++        let t = 25.0 + (i % 1000) as f32 * 0.5;
++        black_box(pid.update(black_box(600.0), black_box(t), (i * 1000) as i64));
++    });
++    let mut f = TempFilter::<8>::new(0.0, 3);
++    bench("TempFilter::push_reading (win 3)", iters, |i| {
++        let _ = black_box(f.push_reading(black_box(25.0 + (i % 100) as f32 * 0.1)));
++    });
++    let mut f8 = TempFilter::<8>::new(0.0, 8);
++    bench("TempFilter::push_reading (win 8)", iters, |i| {
++        let _ = black_box(f8.push_reading(black_box(25.0 + (i % 100) as f32 * 0.1)));
++    });
++    let mut s = SsrSchedule::new(20.0, 0);
++    s.set_output(50.0);
++    bench("SsrSchedule::update", iters, |i| {
++        black_box(s.update(black_box(i * 100)));
++    });
++    let mut g = GainSchedule::new(Gains::new(25.0, 0.14, 160.0), 0.0002, 25.0);
++    bench("GainSchedule::update (h>0)", iters, |i| {
++        black_box(g.update(black_box(25.0 + (i % 1200) as f32)));
++    });
++    let mut h = TempHistory::<60>::new();
++    bench("TempHistory<60> add+get_rate(600)", iters, |i| {
++        h.add(i as f32, 25.0 + (i % 100) as f32);
++        black_box(h.get_rate(600.0));
++    });
++    let mut k = KilnController::new(ControllerConfig::default());
++    let prof = Profile::new(&[Step::ramp(1200.0, Some(100.0), None)]).unwrap();
++    k.current_temp = 25.0;
++    k.run_profile(prof.clone(), 0);
++    bench("KilnController::update (running)", iters, |i| {
++        black_box(k.update(black_box(25.0 + (i % 1000) as f32 * 0.1), ((i + 1) * 1000) as i64));
++    });
++
++    // --- full controller
++    let params = ControlParams::default();
++    let mut c = Controller::new(MockSensor::new(25.0), MockSsr::new(), CountingWatchdog::new(), params, 0);
++    c.iterate(None, 0, 0);
++    c.iterate(Some(Command::RunProfile { profile: ProfileName::new("glaze.json").unwrap(), parsed: prof.clone() }), 1000, 1);
++    let mut now = 1000u64;
++    bench("Controller::iterate (Running, no publish*)", iters, |i| {
++        now += 1000;
++        c.sensor_mut().set_temp(25.0 + (i % 1000) as f32 * 0.5);
++        black_box(c.iterate(None, now, (now / 1000) as i64));
++    });
++    println!("  (* status_due every 5th tick publishes a Status; included in average)");
++    bench("Controller::ssr_subtick", iters, |i| {
++        black_box(c.ssr_subtick(now + i * 100).unwrap());
++    });
++    bench("Controller::snapshot (build_status)", iters, |i| {
++        black_box(c.snapshot(now + i, 1_700_000_000));
++    });
++    let st = c.snapshot(now, 1);
++    bench("Status clone (memcpy)", iters, |_| {
++        black_box(black_box(&st).clone());
++    });
++    let cmd = Command::RunProfile { profile: ProfileName::new("glaze.json").unwrap(), parsed: prof.clone() };
++    bench("Command::RunProfile clone (memcpy)", iters, |_| {
++        black_box(black_box(&cmd).clone());
++    });
++}
+diff --git a/rust/kiln-sim/examples/cl_latency.rs b/rust/kiln-sim/examples/cl_latency.rs
+new file mode 100644
+index 0000000..95cf749
+--- /dev/null
++++ b/rust/kiln-sim/examples/cl_latency.rs
+@@ -0,0 +1,51 @@
++//! TEMPORARY (CL lane): how long does the relay stay ON after a profile completes
++//! / target drops, given the locked-duty SSR schedule?
++use kiln_control::mock::{CountingWatchdog, MockSensor, MockSsr};
++use kiln_control::{ControlParams, Controller};
++use kiln_core::profile::{Profile, Step};
++use kiln_core::protocol::{Command, ProfileName};
++use kiln_core::state::KilnState;
++
++fn main() {
++    for start_offset_ms in [0u64, 3_000, 7_000, 12_000, 17_000] {
++        let p = ControlParams::default();
++        let mut c = Controller::new(MockSensor::new(25.0), MockSsr::new(), CountingWatchdog::new(), p, 0);
++        let (subs, sub_ms) = c.timing();
++        let mut now = 0u64;
++        // sensor far below target => PID saturates at 100 %
++        c.sensor_mut().set_temp(25.0);
++        let tick = |c: &mut Controller<_, _, _>, now: &mut u64, cmd: Option<Command>| {
++            let o = c.iterate(cmd, *now, (*now / 1000) as i64);
++            let mut on = Vec::new();
++            for s in 0..subs {
++                on.push(c.ssr_subtick(*now + s as u64 * sub_ms).unwrap());
++            }
++            *now += p.temp_read_interval_ms;
++            (o, on)
++        };
++        tick(&mut c, &mut now, None);
++        let prof = Profile::new(&[Step::hold(500.0, 60.0)]).unwrap(); // 60 s hold
++        tick(&mut c, &mut now, Some(Command::RunProfile { profile: ProfileName::new("x.json").unwrap(), parsed: prof }));
++        let mut complete_t = None;
++        let mut last_on_after = None;
++        // run until (start_offset + 60 s) then past completion
++        for _ in 0..150 {
++            let (_o, on) = tick(&mut c, &mut now, None);
++            let st = c.snapshot(now, 0).state;
++            if complete_t.is_none() && matches!(st, KilnState::Complete | KilnState::Idle) {
++                complete_t = Some(now - 1000);
++            }
++            if complete_t.is_some() {
++                for (s, v) in on.iter().enumerate() {
++                    if *v { last_on_after = Some(now - 1000 + s as u64 * sub_ms); }
++                }
++            }
++            if complete_t.is_some() && now > complete_t.unwrap() + 45_000 { break; }
++        }
++        let ct = complete_t.unwrap();
++        println!("run#{start_offset_ms}: Complete/Idle first seen at t={ct} ms; last relay-ON sub-tick at t={:?} => relay ON {} ms after completion",
++            last_on_after, last_on_after.map(|l| l.saturating_sub(ct)).unwrap_or(0));
++        let _ = start_offset_ms;
++        break;
++    }
++}
+diff --git a/rust/kiln-sim/examples/cl_ssr_quant.rs b/rust/kiln-sim/examples/cl_ssr_quant.rs
+new file mode 100644
+index 0000000..9eb6caa
+--- /dev/null
++++ b/rust/kiln-sim/examples/cl_ssr_quant.rs
+@@ -0,0 +1,31 @@
++//! TEMPORARY (CL lane): SSR time-proportioning accuracy at 100 ms sub-tick resolution
++//! vs an ideal edge-timed schedule, with sub-tick drift (Timer::after accumulation).
++use kiln_core::ssr_schedule::SsrSchedule;
++fn run(duty: f32, period_us: u64, cycles: u64, edge_timed: bool) -> f64 {
++    let mut s = SsrSchedule::new(20.0, 0);
++    s.set_output(duty);
++    let end_us = cycles * 20_000_000 + 20_000_000;
++    let mut t_us = 0u64;
++    let mut on_us = 0u128;
++    let mut measured_from = 0u64;
++    // prime one cycle so the duty is locked
++    loop {
++        let now_ms = t_us / 1000;
++        let on = s.update(now_ms);
++        let step = if edge_timed { 1000 } else { period_us }; // 1 ms "ideal" vs 100.x ms sub-tick
++        if t_us >= 20_000_000 && measured_from == 0 { measured_from = t_us; }
++        if measured_from != 0 && on { on_us += step as u128; }
++        t_us += step;
++        if t_us >= end_us { break; }
++    }
++    let span = (t_us - measured_from) as f64;
++    on_us as f64 / span * 100.0
++}
++fn main() {
++    println!("requested% | 1 ms grid (ref) | 100.0 ms | 100.3 ms (drift) | 100.9 ms");
++    for d in [5.0f32, 10.0, 33.3, 50.0, 66.7, 75.0, 95.0, 100.0] {
++        let want = if d < 5.0 { 5.0 } else { d } as f64;
++        println!("{:>9.1} | {:>14.3} | {:>9.3} | {:>16.3} | {:>8.3}", want,
++            run(d, 0, 500, true), run(d, 100_000, 500, false), run(d, 100_300, 500, false), run(d, 100_900, 500, false));
++    }
++}

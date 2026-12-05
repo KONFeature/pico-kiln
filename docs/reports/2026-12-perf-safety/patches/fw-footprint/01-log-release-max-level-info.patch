@@ -1,0 +1,13 @@
+diff --git a/rust/kiln-firmware/Cargo.toml b/rust/kiln-firmware/Cargo.toml
+index 87402fd..6a29918 100644
+--- a/rust/kiln-firmware/Cargo.toml
++++ b/rust/kiln-firmware/Cargo.toml
+@@ -18,7 +18,7 @@ kiln-control = { path = "../kiln-control" }
+ kiln-app = { path = "../kiln-app", features = ["embassy"] }
+ # `log` facade for the few boot-path diagnostics emitted here (routes to the
+ # global logger kiln-app installs → /api/logs ring + flash).
+-log = "0.4"
++log = { version = "0.4", features = ["release_max_level_info"] }
+ 
+ # embassy-executor 0.10 renamed the arch selector from `arch-cortex-m` to
+ # `platform-cortex-m`.

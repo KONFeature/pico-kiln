@@ -1,0 +1,3 @@
+webview-invokable plugin commands before: 130 after: 5
+Counter({'core': 93, 'background-service': 20, 'notification': 17})
+['is_running', 'listen', 'start', 'stop', 'unlisten']

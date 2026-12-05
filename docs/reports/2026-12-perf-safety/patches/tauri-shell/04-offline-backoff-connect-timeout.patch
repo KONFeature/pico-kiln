@@ -1,0 +1,156 @@
+diff --git a/web/src-tauri/src/monitor/mod.rs b/web/src-tauri/src/monitor/mod.rs
+index 22f9422..145efbd 100644
+--- a/web/src-tauri/src/monitor/mod.rs
++++ b/web/src-tauri/src/monitor/mod.rs
+@@ -34,6 +34,12 @@ const CONN_LOST_ALERT_MS: i64 = 10 * 60 * 1000;
+ const HISTORY_PERSIST_INTERVAL_MS: i64 = 30 * 1000;
+ /// HTTP request timeout for a status poll.
+ const POLL_TIMEOUT_MS: u64 = 10_000;
++/// TCP connect timeout. On a LAN the connect either completes in well under a
++/// second or the kiln is off-network; failing fast keeps the radio from being
++/// held awake for the full request timeout on every offline attempt.
++const CONNECT_TIMEOUT_MS: u64 = 3_000;
++/// Ceiling for the offline retry delay (see `backoff_delay`).
++const OFFLINE_MAX_DELAY: Duration = Duration::from_secs(60);
+ /// After a control command the firmware can take a second or two to reflect the
+ /// new state, so a refresh kicks off a short window of fast polls instead of a
+ /// single (likely-still-stale) poll.
+@@ -89,6 +95,8 @@ struct MonitorState {
+     /// Epoch ms until which the supervisor polls at `BURST_INTERVAL` (set by a
+     /// refresh so a control action is reflected quickly).
+     burst_until: i64,
++    /// Consecutive failed polls; drives the offline backoff. Cleared on success.
++    consecutive_failures: u32,
+ }
+ 
+ impl MonitorState {
+@@ -107,6 +115,7 @@ impl MonitorState {
+             last_persist: 0,
+             last_notif: None,
+             burst_until: 0,
++            consecutive_failures: 0,
+         }
+     }
+ }
+@@ -164,7 +173,9 @@ fn compute_active(status: &Value) -> bool {
+ 
+ impl Monitor {
+     pub fn new() -> Self {
+-        let builder = reqwest::Client::builder().timeout(Duration::from_millis(POLL_TIMEOUT_MS));
++        let builder = reqwest::Client::builder()
++            .connect_timeout(Duration::from_millis(CONNECT_TIMEOUT_MS))
++            .timeout(Duration::from_millis(POLL_TIMEOUT_MS));
+         // Android: skip rustls-platform-verifier (needs JNI init we don't do)
+         // and trust the bundled Mozilla roots, as reqwest 0.12 did.
+         #[cfg(target_os = "android")]
+@@ -241,6 +252,7 @@ impl Monitor {
+             st.reachable = false;
+             st.first_fail = None;
+             st.conn_lost_alerted = false;
++            st.consecutive_failures = 0;
+         }
+         if let Some(dir) = dir {
+             match &url {
+@@ -277,19 +289,23 @@ impl Monitor {
+ 
+     /// Poll interval for the current state.
+     fn cadence(&self) -> Duration {
+-        let state = {
++        let (state, failures) = {
+             let st = self.inner.st();
+-            st.latest
+-                .as_ref()
+-                .and_then(|v| v.get("state").and_then(Value::as_str))
+-                .map(str::to_string)
++            (
++                st.latest
++                    .as_ref()
++                    .and_then(|v| v.get("state").and_then(Value::as_str))
++                    .map(str::to_string),
++                st.consecutive_failures,
++            )
+         };
+-        match state.as_deref() {
++        let base = match state.as_deref() {
+             Some("TUNING") => Duration::from_secs(2),
+             Some("RUNNING") => Duration::from_secs(5),
+             Some("ERROR") => Duration::from_secs(15),
+             _ => Duration::from_secs(30),
+-        }
++        };
++        backoff_delay(base, failures)
+     }
+ 
+     /// Request the supervisor to poll now and enter a short fast-poll burst, so
+@@ -380,6 +396,7 @@ impl Monitor {
+             st.reachable = true;
+             st.last_ok = Some(ts);
+             st.last_error = None;
++            st.consecutive_failures = 0;
+             st.first_fail = None;
+             st.conn_lost_alerted = false;
+ 
+@@ -433,6 +450,7 @@ impl Monitor {
+         {
+             let mut st = self.inner.st();
+             st.reachable = false;
++            st.consecutive_failures = st.consecutive_failures.saturating_add(1);
+             st.last_error = Some(err);
+             if st.first_fail.is_none() {
+                 st.first_fail = Some(ts);
+@@ -504,6 +522,19 @@ impl Default for Monitor {
+     }
+ }
+ 
++/// Retry delay after `failures` consecutive failed polls: the state cadence
++/// doubles per failure up to `OFFLINE_MAX_DELAY` (never shortened below `base`).
++/// Keeps recovery detection within a minute while cutting the poll rate (and
++/// radio wakeups) of an unreachable kiln from the state cadence (e.g. 720/h at
++/// 5 s) to ~60/h.
++fn backoff_delay(base: Duration, failures: u32) -> Duration {
++    if failures == 0 {
++        return base;
++    }
++    let scaled = base.saturating_mul(1u32 << failures.min(10));
++    scaled.min(OFFLINE_MAX_DELAY.max(base))
++}
++
+ fn push_history(history: &mut Vec<HistoryPoint>, point: HistoryPoint) {
+     // Enforce a strictly-increasing timeline: drop non-advancing samples so a
+     // backward clock adjustment can't corrupt the cutoff-based eviction below.
+@@ -646,3 +677,35 @@ fn parse_history_csv(csv: &str) -> Vec<HistoryPoint> {
+     points.retain(|p| p.t >= cutoff);
+     points
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn backoff_is_identity_when_reachable() {
++        for secs in [2, 5, 15, 30] {
++            let base = Duration::from_secs(secs);
++            assert_eq!(backoff_delay(base, 0), base);
++        }
++    }
++
++    #[test]
++    fn backoff_doubles_then_caps_at_one_minute() {
++        let base = Duration::from_secs(5);
++        let secs: Vec<u64> = (0..8).map(|n| backoff_delay(base, n).as_secs()).collect();
++        assert_eq!(secs, [5, 10, 20, 40, 60, 60, 60, 60]);
++    }
++
++    #[test]
++    fn backoff_never_shortens_a_slow_cadence() {
++        let base = Duration::from_secs(90);
++        assert_eq!(backoff_delay(base, 3), base);
++        assert_eq!(backoff_delay(Duration::from_secs(30), 1), OFFLINE_MAX_DELAY);
++    }
++
++    #[test]
++    fn backoff_survives_huge_failure_counts() {
++        assert_eq!(backoff_delay(Duration::from_secs(5), u32::MAX), OFFLINE_MAX_DELAY);
++    }
++}

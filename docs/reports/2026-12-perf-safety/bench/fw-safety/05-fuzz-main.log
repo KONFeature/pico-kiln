@@ -1,0 +1,5 @@
+test sa_get_config_leaks_wifi_password ... FAILED
+test sa_fuzz_parsers_do_not_panic ... ok
+thread 'sa_get_config_leaks_wifi_password' (54228780) panicked at kiln-app/tests/sa_fuzz.rs:53:5:
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.03s
+error: test failed, to rerun pass `-p kiln-app --test sa_fuzz`

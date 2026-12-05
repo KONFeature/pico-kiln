@@ -1,0 +1,8 @@
+   87168 B  depth= 18  web
+   33496 B  depth=  4  _RNvMs1_NtCs0uXcgVlZOo3_16embassy_executor3rawINtB5_11TaskSt
+    9000 B  depth=  7  flash_flush
+    7896 B  depth=  8  control
+    6152 B  depth=  8  cyw43
+    3432 B  depth=  7  dhcp_server
+    2176 B  depth=  7  net
+    1848 B  depth=  6  ntp

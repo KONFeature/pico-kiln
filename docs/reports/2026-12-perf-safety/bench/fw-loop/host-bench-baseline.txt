@@ -1,0 +1,36 @@
+    Updating crates.io index
+     Locking 90 packages to highest compatible versions
+   Compiling embedded-hal v1.0.0
+   Compiling kiln-core v0.1.0 (/Users/quentin/Workspace/Perso/worktrees/pico-kiln/pi-worktree-0e4c5fc1-2633-443f-a35d-f8a60b8faf67-s0-0/rust/kiln-core)
+   Compiling kiln-hal v0.1.0 (/Users/quentin/Workspace/Perso/worktrees/pico-kiln/pi-worktree-0e4c5fc1-2633-443f-a35d-f8a60b8faf67-s0-0/rust/kiln-hal)
+   Compiling kiln-control v0.1.0 (/Users/quentin/Workspace/Perso/worktrees/pico-kiln/pi-worktree-0e4c5fc1-2633-443f-a35d-f8a60b8faf67-s0-0/rust/kiln-control)
+   Compiling kiln-sim v0.1.0 (/Users/quentin/Workspace/Perso/worktrees/pico-kiln/pi-worktree-0e4c5fc1-2633-443f-a35d-f8a60b8faf67-s0-0/rust/kiln-sim)
+warning: value assigned to `wall` is never read
+   --> kiln-sim/src/lib.rs:88:20
+    |
+ 88 |     let mut wall = now_ms as f64 / 1000.0;
+    |                    ^^^^^^^^^^^^^^^^^^^^^^ this value is reassigned later and never used
+...
+102 |         wall = now_ms as f64 / 1000.0;
+    |         ----------------------------- `wall` is overwritten here before the previous value is used
+    |
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: `kiln-sim` (lib) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 18.44s
+     Running `target/release/examples/cl_bench`
+sizeof Status=320 Command=704 Profile=592 ScheduledItem=664 ControlParams=96 KilnController=1224 Pid=88 TempFilter<8>=72 SsrSchedule=24 GainSchedule=32 TempHistory<60>=496 Controller<Mock>=3920
+sizeof Option<Status>=320 Option<Command>=704
+Pid::update                                    4.2 ns/call
+TempFilter::push_reading (win 3)               7.8 ns/call
+TempFilter::push_reading (win 8)               9.8 ns/call
+SsrSchedule::update                            0.7 ns/call
+GainSchedule::update (h>0)                     1.7 ns/call
+TempHistory<60> add+get_rate(600)             81.6 ns/call
+KilnController::update (running)               9.5 ns/call
+Controller::iterate (Running, no publish*)      49.1 ns/call
+  (* status_due every 5th tick publishes a Status; included in average)
+Controller::ssr_subtick                        0.9 ns/call
+Controller::snapshot (build_status)           66.7 ns/call
+Status clone (memcpy)                          5.6 ns/call
+Command::RunProfile clone (memcpy)            21.5 ns/call

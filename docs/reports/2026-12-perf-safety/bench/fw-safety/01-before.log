@@ -1,0 +1,52 @@
+   Compiling kiln-core v0.1.0 (/Users/quentin/Workspace/Perso/worktrees/pico-kiln/pi-worktree-39eead74-6d18-4e1b-b047-d9818ae64a56-s0-0/rust/kiln-core)
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 0.60s
+     Running tests/sa_nan.rs (target/debug/build/kiln-core/1201b204f072832c/out/sa_nan-1201b204f072832c)
+
+running 5 tests
+test sa_nan_max_temp_must_not_disable_cutoff ... FAILED
+test sa_neg_inf_filtered_temp_blind_heat ... FAILED
+test sa_pid_inf_gain_times_zero_error_is_nan_full_power ... FAILED
+test sa_pid_nan_measurement_must_not_command_full_power ... FAILED
+test sa_pid_nan_setpoint_must_not_command_full_power ... FAILED
+
+failures:
+
+---- sa_nan_max_temp_must_not_disable_cutoff stdout ----
+
+thread 'sa_nan_max_temp_must_not_disable_cutoff' (54162490) panicked at kiln-core/tests/sa_nan.rs:37:5:
+assertion `left == right` failed: NaN MAX_TEMP: 1450 C did not trip the cutoff
+  left: Idle
+ right: Error
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- sa_neg_inf_filtered_temp_blind_heat stdout ----
+
+thread 'sa_neg_inf_filtered_temp_blind_heat' (54162491) panicked at kiln-core/tests/sa_nan.rs:47:5:
+filter returned Ok(-inf)
+
+---- sa_pid_inf_gain_times_zero_error_is_nan_full_power stdout ----
+
+thread 'sa_pid_inf_gain_times_zero_error_is_nan_full_power' (54162492) panicked at kiln-core/tests/sa_nan.rs:29:5:
+inf*0 -> output 100 (want 0)
+
+---- sa_pid_nan_measurement_must_not_command_full_power stdout ----
+
+thread 'sa_pid_nan_measurement_must_not_command_full_power' (54162493) panicked at kiln-core/tests/sa_nan.rs:21:5:
+NaN measurement -> output 100 (want 0)
+
+---- sa_pid_nan_setpoint_must_not_command_full_power stdout ----
+
+thread 'sa_pid_nan_setpoint_must_not_command_full_power' (54162494) panicked at kiln-core/tests/sa_nan.rs:14:5:
+NaN setpoint -> output 100 (want 0)
+
+
+failures:
+    sa_nan_max_temp_must_not_disable_cutoff
+    sa_neg_inf_filtered_temp_blind_heat
+    sa_pid_inf_gain_times_zero_error_is_nan_full_power
+    sa_pid_nan_measurement_must_not_command_full_power
+    sa_pid_nan_setpoint_must_not_command_full_power
+
+test result: FAILED. 0 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `-p kiln-core --test sa_nan`

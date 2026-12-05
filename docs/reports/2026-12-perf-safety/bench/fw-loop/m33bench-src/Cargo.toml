@@ -1,0 +1,15 @@
+[package]
+name = "m33bench"
+version = "0.0.0"
+edition = "2021"
+[dependencies]
+kiln-core = { path = "/Users/quentin/Workspace/Perso/worktrees/pico-kiln/pi-worktree-0e4c5fc1-2633-443f-a35d-f8a60b8faf67-s0-0/rust/kiln-core" }
+kiln-hal = { path = "/Users/quentin/Workspace/Perso/worktrees/pico-kiln/pi-worktree-0e4c5fc1-2633-443f-a35d-f8a60b8faf67-s0-0/rust/kiln-hal" }
+kiln-control = { path = "/Users/quentin/Workspace/Perso/worktrees/pico-kiln/pi-worktree-0e4c5fc1-2633-443f-a35d-f8a60b8faf67-s0-0/rust/kiln-control", features = ["mock"] }
+[profile.release]
+opt-level = 2
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = false
+[workspace]

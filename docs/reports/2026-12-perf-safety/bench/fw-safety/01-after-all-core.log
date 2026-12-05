@@ -1,0 +1,163 @@
+   Compiling kiln-core v0.1.0 (/Users/quentin/Workspace/Perso/worktrees/pico-kiln/pi-worktree-39eead74-6d18-4e1b-b047-d9818ae64a56-s0-0/rust/kiln-core)
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 1.43s
+     Running unittests src/lib.rs (target/debug/build/kiln-core/bba3b70d2c0ad610/out/kiln_core-bba3b70d2c0ad610)
+
+running 78 tests
+test diag::tests::all_clean_is_none ... ok
+test diag::tests::dirty_at_zero ... ok
+test diag::tests::empty_is_none ... ok
+test diag::tests::finds_first_dirty ... ok
+test gain_schedule::tests::disabled_when_h_is_zero_or_negative ... ok
+test gain_schedule::tests::ki_threshold_can_trigger_independently_of_kp_kd ... ok
+test gain_schedule::tests::no_update_at_ambient ... ok
+test gain_schedule::tests::scales_gains_above_threshold ... ok
+test gain_schedule::tests::successive_small_steps_accumulate_until_threshold ... ok
+test pid::tests::reset_clears_state ... ok
+test pid::tests::positive_error_drives_output_up_and_clamps ... ok
+test pid::tests::set_gains_bumpless_preserves_i_term ... ok
+test profile::tests::leading_ramp_contributes_zero_due_to_start_temp_quirk ... ok
+test gain_schedule::tests::tiny_change_below_all_thresholds_is_suppressed ... ok
+test pid::tests::anti_windup_freezes_integral_when_saturated_high ... ok
+test pid::tests::first_call_uses_unit_dt_and_zero_error_gives_zero ... ok
+test pid::tests::negative_dt_is_floored ... ok
+test profile::tests::progress_and_complete ... ok
+test profile::tests::ramp_after_leading_hold_uses_default_rate ... ok
+test profile::tests::rejects_empty_and_oversized ... ok
+test profile::tests::zero_duration_profile_is_fully_complete ... ok
+test protocol::tests::command_carries_typed_payloads ... ok
+test protocol::tests::idle_status_has_no_profile_scheduler_or_tuning ... ok
+test protocol::tests::idle_status_matches_template_defaults ... ok
+test protocol::tests::message_types_match_comms_py_constants ... ok
+test protocol::tests::profile_name_rejects_oversize_accepts_boundary ... ok
+test protocol::tests::profile_name_roundtrips_and_compares_by_content ... ok
+test protocol::tests::status_carries_typed_state_and_error ... ok
+test rate_monitor::tests::empty_and_single_sample_rate_is_zero ... ok
+test rate_monitor::tests::ring_overwrites_when_full ... ok
+test rate_monitor::tests::linear_ramp_rate_is_degrees_per_hour ... ok
+test recovery::tests::deviation_check_is_inclusive_at_the_boundary ... ok
+test rate_monitor::tests::clear_resets ... ok
+test protocol::tests::status_carries_profile_scheduler_and_tuning_snapshots ... ok
+test recovery::tests::passes_through_blank_step_index ... ok
+test recovery::tests::recovers_when_running_and_within_delta ... ok
+test recovery::tests::rejects_every_non_running_state ... ok
+test recovery::tests::rejects_when_deviation_exceeds_delta_either_sign ... ok
+test recovery::tests::zero_delta_requires_exact_temperature ... ok
+test scheduler::tests::can_consume_and_consume_respect_start_time ... ok
+test scheduler::tests::cancel_reports_whether_something_was_removed ... ok
+test scheduler::tests::schedule_rejects_double_booking ... ok
+test scheduler::tests::schedule_rejects_non_future_start ... ok
+test scheduler::tests::status_reports_seconds_remaining ... ok
+test ssr_schedule::tests::cycle_time_truncates_to_whole_milliseconds ... ok
+test ssr_schedule::tests::degenerate_cycle_time_is_clamped_to_one_ms ... ok
+test ssr_schedule::tests::duty_is_locked_at_cycle_start_not_mid_cycle ... ok
+test ssr_schedule::tests::force_off_zeroes_requested_and_locked ... ok
+test ssr_schedule::tests::set_output_floors_nonzero_and_clamps ... ok
+test ssr_schedule::tests::time_proportional_on_then_off_within_cycle ... ok
+test ssr_schedule::tests::zero_duty_is_always_off_full_duty_always_on ... ok
+test state::tests::cannot_start_while_running ... ok
+test state::tests::clear_error_only_from_error_state ... ok
+test state::tests::descending_ramp_stall_errors_even_in_band ... ok
+test state::tests::fresh_launch_cold_starts_at_step_zero ... ok
+test state::tests::fresh_launch_seeks_step_from_current_temp ... ok
+test state::tests::genuine_completion_resets_stall_advance_count ... ok
+test state::tests::hold_completes_after_duration_then_profile_completes ... ok
+test state::tests::max_temp_exceeded_sets_error_and_zero_output ... ok
+test state::tests::ntp_forward_jump_is_clamped_to_one_second ... ok
+test state::tests::resume_clamps_out_of_range_step_index ... ok
+test state::tests::stall_arrival_band_zero_is_reference_behaviour ... ok
+test state::tests::stall_faults_outside_arrival_band ... ok
+test state::tests::stall_in_band_on_last_step_completes ... ok
+test state::tests::stall_in_arrival_band_advances_step ... ok
+test temp_filter::tests::cold_start_tolerates_more_faults_than_hot ... ok
+test temp_filter::tests::fault_before_first_reading_is_not_initialized ... ok
+test temp_filter::tests::median_handles_warmup_even_and_odd_windows ... ok
+test temp_filter::tests::offset_is_applied_before_filtering ... ok
+test temp_filter::tests::out_of_range_reading_is_a_fault_returning_last_good ... ok
+test temp_filter::tests::window_reseeds_after_sustained_dropout ... ok
+test tuner::tests::accessors_expose_current_step_snapshot_fields ... ok
+test tuner::tests::first_step_outputs_its_ssr ... ok
+test tuner::tests::mode_step_counts_match_reference ... ok
+test tuner::tests::over_max_temp_errors_immediately ... ok
+test tuner::tests::safe_default_max_temp_is_200 ... ok
+test tuner::tests::timeout_only_step_completes_and_advances ... ok
+test tuner::tests::update_after_terminal_stage_is_noop ... ok
+
+test result: ok. 78 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests/replay_pid.rs (target/debug/build/kiln-core/23b5b6e7ea4894e4/out/replay_pid-23b5b6e7ea4894e4)
+
+running 1 test
+test replay_matches_reference_pid ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/replay_profile.rs (target/debug/build/kiln-core/2938239986eedd2e/out/replay_profile-2938239986eedd2e)
+
+running 1 test
+test replay_matches_reference_profile ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/replay_rate.rs (target/debug/build/kiln-core/02e70486b5e0ae51/out/replay_rate-02e70486b5e0ae51)
+
+running 1 test
+test replay_matches_reference_rate_monitor ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/replay_recovery.rs (target/debug/build/kiln-core/1149414978e54af2/out/replay_recovery-1149414978e54af2)
+
+running 1 test
+test replay_matches_reference_recovery ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/replay_ssr_schedule.rs (target/debug/build/kiln-core/41bb0ab77607052d/out/replay_ssr_schedule-41bb0ab77607052d)
+
+running 1 test
+test replay_matches_reference_ssr_schedule ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/replay_state.rs (target/debug/build/kiln-core/b97325b4f5b05920/out/replay_state-b97325b4f5b05920)
+
+running 3 tests
+test replay_crash_recovery ... ok
+test replay_stall_detection ... ok
+test replay_run_progression_with_ntp_jumps ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/replay_temp_filter.rs (target/debug/build/kiln-core/2d11aaa1e3d39551/out/replay_temp_filter-2d11aaa1e3d39551)
+
+running 1 test
+test replay_matches_reference_temp_filter ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/replay_tuner.rs (target/debug/build/kiln-core/062442a8e272883a/out/replay_tuner-062442a8e272883a)
+
+running 3 tests
+test replay_safe_mode ... ok
+test replay_standard_mode_plateaus ... ok
+test replay_over_temp_error ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/sa_nan.rs (target/debug/build/kiln-core/1201b204f072832c/out/sa_nan-1201b204f072832c)
+
+running 5 tests
+test sa_nan_max_temp_must_not_disable_cutoff ... ok
+test sa_neg_inf_filtered_temp_blind_heat ... ok
+test sa_pid_inf_gain_times_zero_error_is_nan_full_power ... ok
+test sa_pid_nan_setpoint_must_not_command_full_power ... ok
+test sa_pid_nan_measurement_must_not_command_full_power ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests kiln_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

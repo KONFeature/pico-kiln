@@ -1,0 +1,4 @@
+test sa_run_profile_must_not_clear_error_without_clear_error ... FAILED
+assertion `left == right` failed: RunProfile silently cleared the ERROR
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+error: test failed, to rerun pass `-p kiln-control --test sa_loop`

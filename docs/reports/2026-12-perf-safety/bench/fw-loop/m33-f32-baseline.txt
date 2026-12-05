@@ -1,0 +1,19 @@
+bench_init (ctor+2 ticks+RunProfile) insns=  3284  est_cycles(warm)=  5640  =   37.60 us @150MHz   distinct 8B code lines=526
+iterate tick#2 publish=0 fault=0   insns=   843  est_cycles(warm)=  1405  =    9.37 us @150MHz   distinct 8B code lines=278
+iterate tick#3 publish=0 fault=0   insns=   853  est_cycles(warm)=  1423  =    9.49 us @150MHz   distinct 8B code lines=283
+iterate tick#4 publish=0 fault=0   insns=   853  est_cycles(warm)=  1423  =    9.49 us @150MHz   distinct 8B code lines=283
+iterate tick#5 publish=1 fault=0   insns=  1463  est_cycles(warm)=  2507  =   16.71 us @150MHz   distinct 8B code lines=346
+iterate tick#6 publish=0 fault=0   insns=   853  est_cycles(warm)=  1423  =    9.49 us @150MHz   distinct 8B code lines=283
+iterate tick#7 publish=0 fault=0   insns=   853  est_cycles(warm)=  1423  =    9.49 us @150MHz   distinct 8B code lines=283
+iterate tick#8 publish=0 fault=0   insns=   853  est_cycles(warm)=  1423  =    9.49 us @150MHz   distinct 8B code lines=283
+iterate tick#9 publish=0 fault=0   insns=   853  est_cycles(warm)=  1423  =    9.49 us @150MHz   distinct 8B code lines=283
+iterate tick#10 publish=1 fault=0  insns=  1463  est_cycles(warm)=  2507  =   16.71 us @150MHz   distinct 8B code lines=346
+iterate tick#11 publish=0 fault=0  insns=   864  est_cycles(warm)=  1440  =    9.60 us @150MHz   distinct 8B code lines=287
+iterate tick#12 publish=0 fault=0  insns=   853  est_cycles(warm)=  1423  =    9.49 us @150MHz   distinct 8B code lines=283
+iterate tick#13 publish=0 fault=0  insns=   853  est_cycles(warm)=  1423  =    9.49 us @150MHz   distinct 8B code lines=283
+ssr_subtick @+0                    insns=    48  est_cycles(warm)=    85  =    0.57 us @150MHz   distinct 8B code lines=23
+ssr_subtick @+100                  insns=    48  est_cycles(warm)=    85  =    0.57 us @150MHz   distinct 8B code lines=23
+ssr_subtick @+900                  insns=    48  est_cycles(warm)=    85  =    0.57 us @150MHz   distinct 8B code lines=23
+snapshot/build_status              insns=   341  est_cycles(warm)=   607  =    4.05 us @150MHz   distinct 8B code lines=86
+mean est cycles per outer tick over 12 ticks: 1604 = 10.69 us; plus 10 subticks
+mix (last tick): [('ldr', 58), ('str', 47), ('add', 38), ('mov', 29), ('cmp', 25), ('vstr', 14), ('vldr', 11), ('push', 9), ('movs', 9), ('b', 9), ('subs', 9), ('pop', 9)]

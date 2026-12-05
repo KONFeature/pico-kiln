@@ -1,0 +1,153 @@
+diff --git a/rust/kiln-app/examples/bench_am.rs b/rust/kiln-app/examples/bench_am.rs
+new file mode 100644
+index 0000000..1ed72a7
+--- /dev/null
++++ b/rust/kiln-app/examples/bench_am.rs
+@@ -0,0 +1,81 @@
++//! TEMPORARY host bench for the AM lane: byte sizes + ns/op of the Core-0 builders.
++use core::fmt::{self, Write};
++use kiln_app::{config::KilnConfig, csv, json};
++use kiln_core::profile::StepKind;
++use kiln_core::protocol::{ProfileName, ScheduledSnapshot, Status, TuningSnapshot};
++use kiln_core::state::{KilnError, KilnState};
++use kiln_core::tuner::{TuningMode, TuningStage};
++use std::hint::black_box;
++use std::time::Instant;
++
++/// Fixed-capacity sink, like heapless::String<N> (no alloc in the loop).
++struct Buf<const N: usize> { b: [u8; N], n: usize }
++impl<const N: usize> Buf<N> { fn new() -> Self { Self { b: [0; N], n: 0 } } fn clear(&mut self) { self.n = 0 } }
++impl<const N: usize> Write for Buf<N> {
++    fn write_str(&mut self, s: &str) -> fmt::Result {
++        let by = s.as_bytes();
++        if self.n + by.len() > N { return Err(fmt::Error); }
++        self.b[self.n..self.n + by.len()].copy_from_slice(by);
++        self.n += by.len();
++        Ok(())
++    }
++}
++
++fn running() -> Status {
++    Status {
++        timestamp: 1_790_000_000, state: KilnState::Running, current_temp: 1123.46, target_temp: 1200.0,
++        ssr_output: 75.5, elapsed: 36065.2, error: None, step_index: Some(3), step_kind: Some(StepKind::Ramp),
++        total_steps: Some(7), desired_rate: 100.0, step_elapsed: 1234.5, is_recovering: false,
++        recovery_target_temp: None, stall_advances: 0, measured_rate: 98.7,
++        profile_name: Some(ProfileName::new("cone6_glaze_slow_cool.json").unwrap()),
++        scheduled: Some(ScheduledSnapshot { profile: ProfileName::new("bisque.json").unwrap(), start_time: 1_790_100_000, seconds_until_start: 3600 }),
++        tuning: None,
++    }
++}
++
++fn bench<F: FnMut()>(name: &str, bytes: usize, mut f: F) {
++    for _ in 0..20_000 { f(); }
++    let iters = 400_000u32;
++    let t = Instant::now();
++    for _ in 0..iters { f(); }
++    let ns = t.elapsed().as_nanos() as f64 / iters as f64;
++    println!("{name:<34} {bytes:>5} B  {ns:>8.1} ns/op (host)");
++}
++
++fn main() {
++    let idle = Status::idle();
++    let run = running();
++    let mut err = run; err.state = KilnState::Error; err.error = Some(KilnError::MaxTempExceeded { temp: 1350.5, max: 1300.0 });
++    let mut tun = run; tun.state = KilnState::Tuning;
++    tun.tuning = Some(TuningSnapshot { stage: TuningStage::Running, mode: TuningMode::Standard, max_temp: 500.0, step_index: 2, total_steps: 6,
++        step_elapsed: 321.0, ssr_percent: 50.0, target_temp: Some(300.0), timeout: 3600.0, plateau_detected: false, peak_temp: 310.2 });
++    println!("size_of::<Status>() = {} B", core::mem::size_of::<Status>());
++    let cfg = KilnConfig::default();
++    for (n, s) in [("status idle", &idle), ("status running", &run), ("status error", &err), ("status tuning", &tun)] {
++        let mut b = Buf::<2048>::new();
++        json::write_status_json(&mut b, s).unwrap();
++        let len = b.n;
++        bench(&format!("write_status_json {n}"), len, || { b.clear(); json::write_status_json(&mut b, black_box(s)).unwrap(); black_box(&b.b); });
++    }
++    {
++        let mut b = Buf::<2048>::new();
++        json::write_scheduled_endpoint(&mut b, &run).unwrap(); let len = b.n;
++        bench("write_scheduled_endpoint", len, || { b.clear(); json::write_scheduled_endpoint(&mut b, black_box(&run)).unwrap(); black_box(&b.b); });
++    }
++    {
++        let mut b = Buf::<2048>::new();
++        cfg.write_json(&mut b).unwrap(); let len = b.n;
++        println!("config JSON (default) = {len} B");
++        bench("KilnConfig::write_json", len, || { b.clear(); black_box(&cfg).write_json(&mut b).unwrap(); black_box(&b.b); });
++        let text = core::str::from_utf8(&b.b[..b.n]).unwrap().to_string();
++        bench("config::parse (full body)", len, || { black_box(kiln_app::config::parse(black_box(&text)).unwrap()); });
++    }
++    {
++        let mut b = Buf::<256>::new();
++        csv::write_row(&mut b, &run).unwrap(); let len = b.n;
++        bench("csv::write_row running", len, || { b.clear(); csv::write_row(&mut b, black_box(&run)).unwrap(); black_box(&b.b); });
++        println!("csv header = {} B", csv::HEADER.len());
++    }
++    // Status copy (Watch::try_get clones the struct)
++    bench("Status copy (try_get clone)", core::mem::size_of::<Status>(), || { let s = black_box(run); black_box(s); });
++}
+diff --git a/rust/kiln-app/examples/fuzz_am.rs b/rust/kiln-app/examples/fuzz_am.rs
+new file mode 100644
+index 0000000..3f4666c
+--- /dev/null
++++ b/rust/kiln-app/examples/fuzz_am.rs
+@@ -0,0 +1,60 @@
++//! TEMPORARY robustness fuzz (AM lane): random + mutated-seed inputs into every
++//! hand-rolled parser reachable from the network / flash. Debug build => overflow
++//! checks ON, so arithmetic that would silently wrap in the release firmware is
++//! reported too. Catches panics per target and prints the first failing input.
++use kiln_app::{api, config, profile_json, recovery_io, timefmt};
++use std::panic::{catch_unwind, AssertUnwindSafe};
++
++struct Rng(u64);
++impl Rng { fn next(&mut self) -> u64 { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; self.0 } fn below(&mut self, n: usize) -> usize { (self.next() % n as u64) as usize } }
++
++fn mutate(r: &mut Rng, seed: &str) -> String {
++    let mut b = seed.as_bytes().to_vec();
++    for _ in 0..1 + r.below(6) {
++        if b.is_empty() { b.push(b'{'); }
++        let i = r.below(b.len());
++        match r.below(6) {
++            0 => b[i] = r.next() as u8,
++            1 => { b.remove(i); }
++            2 => b.insert(i, b"{}[]\",:-.eE0123456789\\ u"[r.below(24)]),
++            3 => { let j = r.below(b.len()); b.truncate(j.max(1)); }
++            4 => { let j = r.below(b.len()); let c = b[j..].to_vec(); b.extend_from_slice(&c); }
++            _ => { let n = b"99999999999999999999999999999999999999999"; for (k, d) in n.iter().take(r.below(40)).enumerate() { b.insert((i + k).min(b.len()), *d); } }
++        }
++    }
++    String::from_utf8_lossy(&b).into_owned()
++}
++
++fn run(name: &str, seeds: &[String], iters: usize, f: impl Fn(&str)) {
++    let mut r = Rng(0x9E3779B97F4A7C15);
++    let mut fails = 0;
++    let mut first: Option<String> = None;
++    for _ in 0..iters {
++        let k = r.below(seeds.len()); let s = mutate(&mut r, &seeds[k]);
++        if catch_unwind(AssertUnwindSafe(|| f(&s))).is_err() {
++            fails += 1;
++            if first.is_none() { first = Some(s.chars().take(160).collect()); }
++        }
++    }
++    println!("{name:<28} {iters:>8} inputs  panics={fails}{}", first.map(|f| format!("  first: {f:?}")).unwrap_or_default());
++}
++
++fn main() {
++    std::panic::set_hook(Box::new(|_| {}));
++    let cfg = std::fs::read_to_string("config.example.json").unwrap();
++    let prof = std::fs::read_to_string("../profiles/biscuit_faience.json").unwrap();
++    let csv = "timestamp,elapsed_seconds,current_temp_c,target_temp_c,ssr_output_percent,state,step_name,step_index,total_steps,measured_rate_c_per_hour\n2026-12-05T10:00:00,3600.0,1123.46,1200.00,75.50,RUNNING,ramp,3,7,98.7\n2026-12-05T10:00:30,3630.0,1125.46,1200.00,75.50,RUNNING,ramp,3,7,98.7\n".to_string();
++    let cmd = vec![r#"{"profile":"cone6.json","start_time":1790000000}"#.to_string(), r#"{"mode":"STANDARD","max_temp":300}"#.to_string()];
++    let it = 300_000;
++    run("api::json_get_str/f64", &cmd, it, |s| { let _ = api::json_get_str(s, "profile"); let _ = api::json_get_str(s, "mode"); let _ = api::json_get_f64(s, "start_time"); let _ = api::json_get_f64(s, "max_temp"); let _ = api::json_get_number(s, "x"); });
++    run("config::parse", &[cfg.clone()], it, |s| { let _ = config::parse(s); });
++    run("config::parse_over", &[cfg.clone(), "{\"MAX_TEMP\":1300}".into()], it, |s| { let _ = config::parse_over(config::KilnConfig::default(), s); });
++    run("profile_json::parse_profile", &[prof.clone()], it, |s| { let _ = profile_json::parse_profile(s); });
++    run("recovery_io::last_log_entry", &[csv.clone()], it, |s| { let _ = recovery_io::last_log_entry_from_csv(s); let _ = recovery_io::last_line_is_recovery_marker(s); });
++    run("recovery_io::active_run", &["cone6_2026-12-05_10-00-00.csv\n2".into()], it, |s| { let _ = recovery_io::parse_active_run(s); let _ = recovery_io::profile_stem(s); let _ = recovery_io::is_recovery_candidate(s); });
++    // timefmt::civil over the full i64 range (start_time from a POST body is `as i64`-cast and echoed via write_iso)
++    let mut r = Rng(12345); let mut bad = 0; let mut first = 0i64;
++    for k in 0..2_000_000u64 { let v = match k % 4 { 0 => r.next() as i64, 1 => i64::MAX - (r.next() % 1000) as i64, 2 => i64::MIN + (r.next() % 1000) as i64, _ => (r.next() % 100_000_000_000_000) as i64 };
++        if catch_unwind(|| { let mut s = String::new(); let _ = timefmt::write_iso(&mut s, v); }).is_err() { bad += 1; if bad == 1 { first = v; } } }
++    println!("{:<28} {:>8} inputs  panics={bad}{}", "timefmt::write_iso(i64)", 2_000_000, if bad > 0 { format!("  first: {first}") } else { String::new() });
++}

@@ -1,0 +1,5 @@
+test sa_stuck_high_miso_is_a_fault ... ok
+test sa_stuck_low_miso_must_be_a_fault_not_zero_celsius ... FAILED
+dead bus (all zeros): has_fault=false, temperature=0 C -> treated as a healthy cold kiln
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+error: test failed, to rerun pass `-p kiln-hal --test sa_dead_bus`

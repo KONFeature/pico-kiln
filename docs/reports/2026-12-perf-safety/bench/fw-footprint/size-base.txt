@@ -1,0 +1,17 @@
+target/thumbv8m.main-none-eabihf/release/kiln-firmware  :
+section             size        addr
+.vector_table        276   268435456
+.start_block          20   268435732
+.text             413996   268435752
+.bi_entries            0   268849748
+.end_block             0   268849748
+.rodata           300240   268849752
+.data                152   536870912
+.gnu.sgstubs           0   269150144
+.bss              145672   536871072
+.uninit               72   537016744
+.comment             283           0
+.ARM.attributes       58           0
+Total             860769
+
+

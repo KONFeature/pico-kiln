@@ -1,0 +1,2 @@
+fill=0x00: configure=Err(ConfigMismatch) has_fault=Ok(true)
+fill=0xff: configure=Err(ConfigMismatch) has_fault=Ok(true)

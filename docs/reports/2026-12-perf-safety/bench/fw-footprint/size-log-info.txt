@@ -1,0 +1,1 @@
+.text=389420 .rodata=290768 .data=152 .bss=145672 .uninit=72 

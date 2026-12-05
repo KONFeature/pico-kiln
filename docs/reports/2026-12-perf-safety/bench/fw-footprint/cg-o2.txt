@@ -1,0 +1,8 @@
+  131072 B  depth= 12  web
+    8672 B  depth=  6  flash_flush
+    8024 B  depth=  4  _RNvMs1_NtCs7kVtfNK46fE_16embassy_executor3rawINtB5_11TaskSt
+    6176 B  depth=  9  cyw43
+    5584 B  depth=  6  control
+    2832 B  depth=  2  dhcp_server
+    1856 B  depth=  6  net
+    1032 B  depth=  3  csv_logger

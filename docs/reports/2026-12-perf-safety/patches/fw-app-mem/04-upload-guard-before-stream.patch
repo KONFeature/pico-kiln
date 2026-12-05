@@ -1,0 +1,96 @@
+diff --git a/rust/kiln-app/src/api.rs b/rust/kiln-app/src/api.rs
+index 78a9655..b8048a3 100644
+--- a/rust/kiln-app/src/api.rs
++++ b/rust/kiln-app/src/api.rs
+@@ -100,6 +100,18 @@ pub fn safe_filename(filename: &str) -> bool {
+         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+ }
+ 
++/// Whether the raw (still percent-encoded) request path of a file route,
++/// `/api/files/<dir>/<file>`, names a valid directory and a safe filename. Lets the
++/// upload extractor refuse a bad target BEFORE it stages a single byte to flash
++/// (it runs ahead of the handler's `file_guard`). Stricter than the handler's check
++/// on purpose: it tests the *encoded* text, and `%` is not in the filename allowlist.
++pub fn upload_target_valid(encoded_path: &str) -> bool {
++    let mut segments = encoded_path.rsplit('/');
++    let file = segments.next().unwrap_or("");
++    let dir = segments.next().unwrap_or("");
++    Directory::parse(dir).is_some() && safe_filename(file)
++}
++
+ /// Whether file operations are permitted — only while IDLE (`check_idle_state`).
+ pub fn file_ops_allowed(state: kiln_core::state::KilnState) -> bool {
+     state == kiln_core::state::KilnState::Idle
+@@ -277,6 +289,18 @@ mod tests {
+     use super::*;
+     use kiln_core::state::KilnState;
+ 
++    #[test]
++    fn upload_target_checks_dir_and_name() {
++        assert!(upload_target_valid("/api/files/profiles/cone6.json"));
++        assert!(upload_target_valid("/api/files/logs/a_b-1.csv"));
++        assert!(!upload_target_valid("/api/files/etc/cone6.json"));
++        assert!(!upload_target_valid("/api/files/profiles/.hidden"));
++        assert!(!upload_target_valid("/api/files/profiles/..%2fx"));
++        assert!(!upload_target_valid("/api/files/profiles/"));
++        assert!(!upload_target_valid("/api/files/profiles/a b.json"));
++        assert!(!upload_target_valid("cone6.json"));
++    }
++
+     #[test]
+     fn safe_filename_blocks_traversal() {
+         assert!(safe_filename("cone6.json"));
+diff --git a/rust/kiln-app/src/server.rs b/rust/kiln-app/src/server.rs
+index 7a2279b..5287a6c 100644
+--- a/rust/kiln-app/src/server.rs
++++ b/rust/kiln-app/src/server.rs
+@@ -918,7 +918,14 @@ mod web {
+         let directory = match file_guard(&state, &dir, Some(&file)) {
+             Ok(d) => d,
+             Err(resp) => {
+-                state.storage.upload_abort();
++                // Only a fully staged upload (`Ok`) leaves a scratch file behind; every
++                // other outcome either never began or already aborted. Aborting here
++                // unconditionally cost an SSR-pausing flash window per rejected PUT —
++                // including mid-firing, which `Upload::from_request` refuses precisely
++                // to avoid.
++                if matches!(upload.outcome, UploadOutcome::Ok(_)) {
++                    state.storage.upload_abort();
++                }
+                 return resp;
+             }
+         };
+@@ -956,6 +963,10 @@ mod web {
+                 StatusCode::FORBIDDEN,
+                 "File operations not allowed while kiln is active. Stop the kiln first.",
+             ),
++            UploadOutcome::BadTarget => ApiResponse::error(
++                StatusCode::BAD_REQUEST,
++                "Invalid filename: use only letters, numbers, dot, dash, underscore",
++            ),
+         }
+     }
+ 
+@@ -1519,6 +1530,8 @@ mod web {
+         WriteFailed,
+         /// Rejected before streaming: file ops are idle-only.
+         NotIdle,
++        /// Rejected before streaming: the target directory / filename is invalid.
++        BadTarget,
+     }
+ 
+     /// A streamed file upload (`handle_api_files_upload`): the body is written to
+@@ -1550,6 +1563,13 @@ mod web {
+                     outcome: UploadOutcome::NotIdle,
+                 });
+             }
++            // Refuse a bad target before any byte reaches flash (this extractor runs
++            // ahead of the handler's `file_guard`).
++            if !api::upload_target_valid(parts.path().encoded()) {
++                return Ok(Upload {
++                    outcome: UploadOutcome::BadTarget,
++                });
++            }
+             let outcome = match api::validate_upload_size(content_length) {
+                 api::UploadSize::Missing => UploadOutcome::Missing,
+                 api::UploadSize::TooLarge => UploadOutcome::TooLarge,

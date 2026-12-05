@@ -1,0 +1,6 @@
+test sa_pid_inf_gain_times_zero_error_is_nan_full_power ... FAILED
+test sa_nan_max_temp_must_not_disable_cutoff ... FAILED
+test sa_neg_inf_filtered_temp_blind_heat ... FAILED
+test sa_pid_nan_measurement_must_not_command_full_power ... FAILED
+test sa_pid_nan_setpoint_must_not_command_full_power ... FAILED
+test result: FAILED. 0 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

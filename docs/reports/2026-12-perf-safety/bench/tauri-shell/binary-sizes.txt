@@ -1,0 +1,3 @@
+17724688 /tmp/pico-kiln-2026-12/tauri-shell/bench/app-baseline.bin
+4532336 /tmp/pico-kiln-2026-12/tauri-shell/bench/app-notls.bin
+5766608 /tmp/pico-kiln-2026-12/tauri-shell/bench/app-os.bin
