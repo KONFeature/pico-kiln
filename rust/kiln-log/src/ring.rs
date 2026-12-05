@@ -38,6 +38,21 @@ pub struct Window {
     pub reset: bool,
 }
 
+/// What [`Ring::copy_window`] put into the caller's buffer: `len` bytes that begin
+/// at ring sequence `start`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Copied {
+    pub start: u64,
+    pub len: usize,
+}
+
+impl Copied {
+    /// Sequence just past the copied bytes: where the next piece continues.
+    pub fn end(&self) -> u64 {
+        self.start + self.len as u64
+    }
+}
+
 impl<const N: usize> Ring<N> {
     pub const fn new() -> Self {
         Self {
@@ -112,33 +127,35 @@ impl<const N: usize> Ring<N> {
         }
     }
 
-    /// Copy the bytes of `w` into `out` and return the count.
+    /// Copy the start of window `w` into `out`; the caller resumes the rest from
+    /// [`Copied::end`], so a window larger than `out` streams out in pieces.
     ///
-    /// The ring can advance between planning and copying; if it overwrote the
-    /// head of the window, the copy starts at the first surviving whole line (the
-    /// client misses those few lines rather than receiving half of one). When `out`
-    /// is too small only the EARLIEST whole lines that fit are copied, like
-    /// [`snapshot`](Self::snapshot).
-    pub fn copy_window(&self, w: &Window, out: &mut [u8]) -> usize {
+    /// The ring can advance between planning and copying (or between pieces); if it
+    /// overwrote the head of the window, the copy starts at the first surviving
+    /// whole line (`Copied::start` says where) — the client misses those few lines
+    /// rather than receiving half of one. When `out` is too small only the EARLIEST
+    /// whole lines that fit are copied, like [`snapshot`](Self::snapshot); `len` is
+    /// 0 when not even one line fits, or the window is exhausted.
+    pub fn copy_window(&self, w: &Window, out: &mut [u8]) -> Copied {
         let oldest = self.oldest_seq();
         let to = w.to.min(self.total);
-        let from = if w.from < oldest {
+        let start = if w.from < oldest {
             self.next_line_start(oldest)
         } else {
             w.from
         };
-        if to <= from {
-            return 0;
+        if to <= start {
+            return Copied { start, len: 0 };
         }
-        let mut n = ((to - from) as usize).min(out.len());
+        let mut n = ((to - start) as usize).min(out.len());
         for (i, slot) in out[..n].iter_mut().enumerate() {
-            *slot = self.at(from + i as u64);
+            *slot = self.at(start + i as u64);
         }
-        if n < (to - from) as usize {
+        if n < (to - start) as usize {
             // Truncated by `out`: end on the last newline that fit.
             n = out[..n].iter().rposition(|&b| b == b'\n').map_or(0, |p| p + 1);
         }
-        n
+        Copied { start, len: n }
     }
 
     /// Append `bytes`, dropping oldest bytes if it would overflow. A record
@@ -259,8 +276,8 @@ mod tests {
     fn read<const N: usize>(r: &Ring<N>, since: Option<u64>) -> (std::string::String, Window) {
         let w = r.window_since(since);
         let mut out = [0u8; 64];
-        let n = r.copy_window(&w, &mut out);
-        (std::string::String::from_utf8(out[..n].to_vec()).unwrap(), w)
+        let c = r.copy_window(&w, &mut out);
+        (std::string::String::from_utf8(out[..c.len].to_vec()).unwrap(), w)
     }
 
     #[test]
@@ -399,11 +416,52 @@ mod tests {
         let w = r.window_since(None); // plan: everything
         r.push(b"dddd\n"); // ring advances before the body is read
         let mut out = [0u8; 16];
-        let n = r.copy_window(&w, &mut out);
+        let n = r.copy_window(&w, &mut out).len;
         // `aaaa` is gone and `bbbb` is partly overwritten: only whole lines remain,
         // and nothing past the planned `to` leaks in.
         let s = core::str::from_utf8(&out[..n]).unwrap();
         assert!(s == "cccc\n" || s == "bbbb\ncccc\n", "got {s:?}");
+    }
+
+    #[test]
+    fn window_streams_out_in_small_pieces_without_loss_or_repeat() {
+        // The device copies through a small buffer; pieces must be whole lines
+        // and chain exactly via `end()`.
+        let mut r: Ring<128> = Ring::new();
+        let mut all = std::string::String::new();
+        for i in 0..9 {
+            let line = std::format!("record-{i}\n");
+            all.push_str(&line);
+            r.push(line.as_bytes());
+        }
+        let w = r.window_since(None);
+        let mut piece = [0u8; 25]; // a few lines per piece
+        let mut got = std::string::String::new();
+        let mut pos = w.from;
+        let mut pieces = 0;
+        while pos < w.to {
+            let c = r.copy_window(&Window { from: pos, ..w }, &mut piece);
+            assert!(c.len > 0, "a piece always holds at least one line");
+            assert_eq!(c.start, pos);
+            assert!(piece[..c.len].ends_with(b"\n"));
+            got.push_str(core::str::from_utf8(&piece[..c.len]).unwrap());
+            pos = c.end();
+            pieces += 1;
+        }
+        assert_eq!(got, all);
+        assert!(pieces > 1);
+    }
+
+    #[test]
+    fn piece_after_overwrite_reports_where_it_resumed() {
+        let mut r: Ring<16> = Ring::new();
+        r.push(b"aaaa\nbbbb\ncccc\n");
+        let w = r.window_since(None);
+        r.push(b"dddd\neeee\n"); // evicts everything up to the middle of "cccc"
+        let mut out = [0u8; 16];
+        let c = r.copy_window(&Window { from: 5, ..w }, &mut out);
+        assert!(c.start > 5, "resumed past the lost bytes");
+        assert!(c.len == 0 || out[..c.len].ends_with(b"\n"));
     }
 
     #[test]

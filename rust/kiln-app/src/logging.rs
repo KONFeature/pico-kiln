@@ -632,25 +632,28 @@ pub async fn flash_flush_task(storage: &'static dyn Storage, clock: &'static dyn
 use picoserve::response::chunked::{ChunkWriter, ChunkedResponse, Chunks, ChunksWritten};
 use picoserve::response::IntoResponse;
 
-/// Lazy snapshot body, sent with **chunked transfer encoding** (no
-/// `Content-Length`). Two reasons:
-/// 1. The `RING_CAP` snapshot buffer is confined to the leaf `write_chunks` future.
-///    It is held across the chunk-write awaits, but the serve future is an enum
-///    sized to its largest arm (picoserve's ~77 KB request-reader/dispatch branch),
-///    and the response-writer arm holding this buffer sits under that max — so it
-///    costs no extra per-worker RAM. (A shared static instead would be pure added
-///    `.bss`: measured +8 KB. An owned `Content` body, by contrast, WOULD duplicate
-///    the copy across picoserve's nested router response future — that is what blows
-///    the RAM budget, and chunking avoids it.)
-/// 2. The body is copied in ONE pass inside `write_chunks`, so there is no
-///    `Content-Length`-vs-body mismatch (a `Content` impl would have to measure
-///    and write in two separate snapshots, and a line arriving between them would
-///    desync the length from the body and corrupt the keep-alive connection).
+/// Piece size for streaming a log window. Kept small ON PURPOSE: this buffer is a
+/// local of the chunk-writing future, which picoserve's request-handler frame holds
+/// more than once, so every byte of it is multiplied on the web worker's stack
+/// (measured: an 8 KiB buffer made this handler's frame 45 KB, a 1 KiB one ~16 KB).
+/// 1 KiB is also the TCP tx buffer, so larger pieces would not go out any faster.
+const LOG_PIECE: usize = 1024;
+
+/// Lazy log body, sent with **chunked transfer encoding** (no `Content-Length`):
+/// the window `[from, to)` is streamed in `LOG_PIECE` pieces, each copied from the
+/// ring under its own short lock (never held across an `.await`).
 ///
-/// The window `[from, to)` (ring sequence numbers) is planned in the handler, under
-/// one short lock, because the `X-Log-Seq` header carries `to` and headers go out
-/// before the body. The body then copies exactly that window, so a line that lands
-/// in between is neither sent early nor skipped: it is the next poll's.
+/// Why chunked rather than a sized `Content` body: the window is planned in the
+/// handler, but a `Content` impl would have to measure and write in two separate
+/// ring reads, and a line arriving between them would desync the length from the
+/// body and corrupt the keep-alive connection. Chunked has no length to desync.
+///
+/// Why the window is planned in the handler: the `X-Log-Seq` header carries `to`
+/// and headers go out before the body. The body then copies exactly that window, so
+/// a line that lands in between is neither sent early nor skipped: it is the next
+/// poll's. If the ring overwrote part of the window before it was all sent (more
+/// than the unsent remainder in new log text, within one response), the copy
+/// resumes at the first surviving whole line: a gap, never a torn line.
 struct RingSnapshot(kiln_log::ring::Window);
 
 impl Chunks for RingSnapshot {
@@ -662,12 +665,18 @@ impl Chunks for RingSnapshot {
         self,
         mut chunk_writer: ChunkWriter<W>,
     ) -> Result<ChunksWritten, W::Error> {
-        let mut buf = [0u8; RING_CAP];
-        let n = LOG_RING.lock(|r| r.borrow().copy_window(&self.0, &mut buf));
-        // `write_chunk` is a no-op for an empty slice, so an empty ring (or a poll
-        // with nothing new) just produces the terminating chunk from `finalize`.
-        // `buf` stays RING_CAP: a full snapshot after a reset can be that big.
-        chunk_writer.write_chunk(&buf[..n]).await?;
+        let mut buf = [0u8; LOG_PIECE];
+        let mut window = self.0;
+        // An empty window (nothing new) just produces the terminating chunk from
+        // `finalize`.
+        while window.from < window.to {
+            let piece = LOG_RING.lock(|r| r.borrow().copy_window(&window, &mut buf));
+            if piece.len == 0 {
+                break; // exhausted (or the ring overtook the rest of the window)
+            }
+            chunk_writer.write_chunk(&buf[..piece.len]).await?;
+            window.from = piece.end();
+        }
         chunk_writer.finalize().await
     }
 }
